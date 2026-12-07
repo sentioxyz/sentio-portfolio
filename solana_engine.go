@@ -53,8 +53,12 @@ type SolanaProtocolInfo struct {
 	Name string
 }
 
+// SolanaProtocols lists every protocol a SolanaEngine reads, in response order, so a host can
+// recognize them even where it has no engine configured.
+func SolanaProtocols() []SolanaProtocolInfo { return slices.Clone(solanaProtocols) }
+
 // Protocols lists every protocol the engine reads, in response order.
-func (e *SolanaEngine) Protocols() []SolanaProtocolInfo { return slices.Clone(solanaProtocols) }
+func (e *SolanaEngine) Protocols() []SolanaProtocolInfo { return SolanaProtocols() }
 
 // SolanaToken is a mint; the empty mint is SOL itself.
 type SolanaToken struct {
