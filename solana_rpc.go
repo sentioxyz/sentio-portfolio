@@ -51,21 +51,29 @@ type SolanaAccount struct {
 	Data  []byte
 }
 
-// SolanaRPC reads through a Solana JSON-RPC endpoint. The endpoint usually embeds a key, so no
-// error it returns names it.
+// SolanaCall sends one JSON-RPC call and decodes its result into result. A host that already has a
+// Solana client (key rotation, quota, retries) passes its own to NewSolanaRPCCaller.
+type SolanaCall func(ctx context.Context, method string, params []any, result any) error
+
+// SolanaRPC is a SolanaReader over JSON-RPC.
 type SolanaRPC struct {
-	endpoint string
-	client   *http.Client
-	id       atomic.Uint64
+	call SolanaCall
 }
 
-// NewSolanaRPC reads through endpoint with client, http.DefaultClient when nil.
+// NewSolanaRPC reads through endpoint with client, http.DefaultClient when nil. The endpoint
+// usually embeds a key, so no error it returns names it.
 func NewSolanaRPC(endpoint string, client *http.Client) *SolanaRPC {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &SolanaRPC{endpoint: endpoint, client: client}
+	var id atomic.Uint64
+	return NewSolanaRPCCaller(func(ctx context.Context, method string, params []any, result any) error {
+		return solanaHTTPCall(ctx, client, endpoint, id.Add(1), method, params, result)
+	})
 }
+
+// NewSolanaRPCCaller reads through call.
+func NewSolanaRPCCaller(call SolanaCall) *SolanaRPC { return &SolanaRPC{call: call} }
 
 type solanaRPCContext struct {
 	Context struct {
@@ -78,17 +86,17 @@ type solanaRPCAccount struct {
 	Data  [2]string `json:"data"`
 }
 
-func (r *SolanaRPC) call(ctx context.Context, method string, params []any, result any) error {
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.id.Add(1), "method": method, "params": params})
+func solanaHTTPCall(ctx context.Context, client *http.Client, endpoint string, id uint64, method string, params []any, result any) error {
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return redactEndpoints(err)
 	}
 	request.Header.Set("content-type", "application/json")
-	response, err := r.client.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return redactEndpoints(err)
 	}
