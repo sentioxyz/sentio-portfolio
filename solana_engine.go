@@ -1,0 +1,333 @@
+package portfolio
+
+import (
+	"context"
+	"errors"
+	"math/big"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+)
+
+// SolanaPrices quotes Solana tokens in USD at the present.
+type SolanaPrices interface {
+	// SolanaUSDPrices quotes each mint, the empty mint being SOL itself. A mint absent from the
+	// result is unpriced; the errors say why, and carry no credential.
+	SolanaUSDPrices(ctx context.Context, mints []string) (map[string]float64, []error)
+}
+
+// SolanaConfig builds a SolanaEngine.
+type SolanaConfig struct {
+	Reader SolanaReader
+	Prices SolanaPrices
+	Now    func() time.Time
+}
+
+// SolanaEngine reads a Solana account's DeFi positions at the chain head. It reads the account's
+// token accounts itself, with raw amounts, and never takes holdings from a wallet provider: a
+// position's receipt must be counted from the chain, not from a display quantity.
+//
+// It does not report the wallet. A group that stands for wallet tokens names them in Receipts,
+// so the caller that reports the wallet can drop them instead of counting them twice.
+type SolanaEngine struct {
+	reader SolanaReader
+	prices SolanaPrices
+	now    func() time.Time
+}
+
+func NewSolanaEngine(config SolanaConfig) (*SolanaEngine, error) {
+	if config.Reader == nil || config.Prices == nil {
+		return nil, errors.New("a Solana engine needs a reader and prices")
+	}
+	e := &SolanaEngine{reader: config.Reader, prices: config.Prices, now: config.Now}
+	if e.now == nil {
+		e.now = time.Now
+	}
+	return e, nil
+}
+
+// SolanaProtocolInfo names a protocol the engine reads.
+type SolanaProtocolInfo struct {
+	ID   string
+	Name string
+}
+
+// Protocols lists every protocol the engine reads, in response order.
+func (e *SolanaEngine) Protocols() []SolanaProtocolInfo { return slices.Clone(solanaProtocols) }
+
+// SolanaToken is a mint; the empty mint is SOL itself.
+type SolanaToken struct {
+	Mint     string
+	Symbol   string
+	Decimals uint8
+}
+
+type SolanaComponent struct {
+	Kind      string
+	Token     SolanaToken
+	AmountRaw string
+	PriceUSD  *float64
+	ValueUSD  *float64
+}
+
+// SolanaReceipt is a wallet token, in base units, that a group stands for.
+type SolanaReceipt struct {
+	Mint      string
+	AmountRaw string
+}
+
+type SolanaGroup struct {
+	ID         string
+	Label      string
+	Components []SolanaComponent
+	// ValueUSD is set only when every component was priced.
+	ValueUSD *float64
+	Metadata map[string]any
+	// Receipts are the wallet tokens the group stands for. They are set only on a group valued in
+	// full: a group left unpriced does not replace the wallet's own valuation of its receipt.
+	Receipts []SolanaReceipt
+}
+
+// SolanaSnapshot is one protocol's positions, read at Slot.
+type SolanaSnapshot struct {
+	ProtocolID   string
+	ProtocolName string
+	Account      string
+	Slot         uint64
+	Groups       []SolanaGroup
+	ValueUSD     *float64
+}
+
+// SolanaScanOptions selects protocols; none selects every one.
+type SolanaScanOptions struct {
+	ProtocolIDs map[string]struct{}
+}
+
+// SolanaResponse is a Solana scan's answer, shaped as SuiResponse is. Every selected protocol is
+// either read, with a snapshot when it holds anything, or has a "protocol" error saying why not.
+type SolanaResponse struct {
+	Address            string
+	SupportedProtocols []SolanaProtocolInfo
+	Snapshots          []SolanaSnapshot
+	ProtocolSummaries  []ProtocolSummary
+	// Errors carry ChainID zero and scope "protocol" or "pricing".
+	Errors []ScanError
+	// Slot is the newest slot any read answered at.
+	Slot uint64
+	// Prices holds each quote a component was valued at, keyed by mint ("" for SOL).
+	Prices      map[string]float64
+	CompletedAt time.Time
+}
+
+// solanaPosition is what a decoder made of one protocol: unpriced groups, or why it failed.
+type solanaPosition struct {
+	groups []SolanaGroup
+	err    error
+}
+
+// solanaProtocol decodes one protocol from the account's holdings and the accounts it asked for.
+type solanaProtocol struct {
+	info SolanaProtocolInfo
+	// accounts lists what decode needs read, given what the account holds.
+	accounts func(holdings map[string]*big.Int) []string
+	decode   func(holdings map[string]*big.Int, accounts map[string]*SolanaAccount) solanaPosition
+}
+
+// Scan reads the selected protocols of owner at the head and values them.
+func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaScanOptions) *SolanaResponse {
+	selected := make([]solanaProtocol, 0, len(solanaProtocolTable))
+	response := &SolanaResponse{Address: owner, Snapshots: []SolanaSnapshot{}, ProtocolSummaries: []ProtocolSummary{}, Errors: []ScanError{}, Prices: map[string]float64{}}
+	for _, protocol := range solanaProtocolTable {
+		if _, ok := options.ProtocolIDs[protocol.info.ID]; len(options.ProtocolIDs) == 0 || ok {
+			selected = append(selected, protocol)
+			response.SupportedProtocols = append(response.SupportedProtocols, protocol.info)
+		}
+	}
+	defer func() { response.CompletedAt = e.now() }()
+	failAll := func(protocols []solanaProtocol, message string) {
+		for _, protocol := range protocols {
+			response.Errors = append(response.Errors, ScanError{Scope: "protocol", ProtocolID: protocol.info.ID, ProtocolName: protocol.info.Name, Message: message})
+		}
+	}
+
+	holdings, slot, err := e.holdings(ctx, owner)
+	if err != nil {
+		failAll(selected, "failed to read the account's token accounts: "+PublicError(err))
+		return response
+	}
+	response.Slot = slot
+
+	wanted := map[string]bool{}
+	for _, protocol := range selected {
+		for _, address := range protocol.accounts(holdings) {
+			wanted[address] = true
+		}
+	}
+	accounts, slot, err := e.accounts(ctx, wanted)
+	if err != nil {
+		failAll(selected, "failed to read protocol accounts: "+PublicError(err))
+		return response
+	}
+	response.Slot = max(response.Slot, slot)
+
+	positions := make([]solanaPosition, len(selected))
+	mints := map[string]bool{}
+	for i, protocol := range selected {
+		positions[i] = protocol.decode(holdings, accounts)
+		for _, group := range positions[i].groups {
+			for _, component := range group.Components {
+				if component.PriceUSD == nil {
+					mints[component.Token.Mint] = true
+				}
+			}
+		}
+	}
+	var prices map[string]float64
+	if len(mints) > 0 {
+		var failures []error
+		prices, failures = e.prices.SolanaUSDPrices(ctx, slices.Sorted(func(yield func(string) bool) {
+			for mint := range mints {
+				if !yield(mint) {
+					return
+				}
+			}
+		}))
+		for _, failure := range failures {
+			response.Errors = append(response.Errors, ScanError{Scope: "pricing", Message: PublicError(failure)})
+		}
+	}
+
+	for i, protocol := range selected {
+		position := positions[i]
+		if position.err != nil {
+			failAll([]solanaProtocol{protocol}, PublicError(position.err))
+			continue
+		}
+		if len(position.groups) == 0 {
+			continue
+		}
+		snapshot, summary := solanaValue(owner, response.Slot, protocol.info, position.groups, prices)
+		response.Snapshots = append(response.Snapshots, snapshot)
+		response.ProtocolSummaries = append(response.ProtocolSummaries, summary)
+		for _, group := range snapshot.Groups {
+			for _, component := range group.Components {
+				if component.PriceUSD != nil {
+					if _, ok := response.Prices[component.Token.Mint]; !ok {
+						response.Prices[component.Token.Mint] = *component.PriceUSD
+					}
+				}
+			}
+		}
+	}
+	return response
+}
+
+// holdings sums owner's raw balance per mint across both token programs.
+func (e *SolanaEngine) holdings(ctx context.Context, owner string) (map[string]*big.Int, uint64, error) {
+	if _, err := solanaDecodeKey(owner); err != nil {
+		return nil, 0, err
+	}
+	programs := []string{solanaTokenProgram, solanaToken2022Program}
+	results := make([][]SolanaTokenAccount, len(programs))
+	slots := make([]uint64, len(programs))
+	errs := make([]error, len(programs))
+	var group sync.WaitGroup
+	for i, program := range programs {
+		group.Go(func() { results[i], slots[i], errs[i] = e.reader.TokenAccountsByOwner(ctx, owner, program) })
+	}
+	group.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, 0, err
+	}
+	holdings := map[string]*big.Int{}
+	for _, accounts := range results {
+		for _, account := range accounts {
+			if account.Amount == 0 {
+				continue
+			}
+			if holdings[account.Mint] == nil {
+				holdings[account.Mint] = new(big.Int)
+			}
+			holdings[account.Mint].Add(holdings[account.Mint], new(big.Int).SetUint64(account.Amount))
+		}
+	}
+	return holdings, max(slots[0], slots[1]), nil
+}
+
+// accounts reads every wanted account, solanaMaxMultipleAccounts at a time. Each position's
+// accounts are few and are decoded together from whatever call read them; the head moves between
+// calls, which a latest read accepts.
+func (e *SolanaEngine) accounts(ctx context.Context, wanted map[string]bool) (map[string]*SolanaAccount, uint64, error) {
+	addresses := make([]string, 0, len(wanted))
+	for address := range wanted {
+		addresses = append(addresses, address)
+	}
+	sort.Strings(addresses)
+	out := make(map[string]*SolanaAccount, len(addresses))
+	var slot uint64
+	for chunk := range slices.Chunk(addresses, solanaMaxMultipleAccounts) {
+		accounts, at, err := e.reader.MultipleAccounts(ctx, chunk)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i, address := range chunk {
+			out[address] = accounts[i]
+		}
+		slot = max(slot, at)
+	}
+	return out, slot, nil
+}
+
+// solanaValue prices a protocol's groups. A group is valued only when all its components are, and
+// only a valued group keeps its receipts.
+func solanaValue(owner string, slot uint64, info SolanaProtocolInfo, groups []SolanaGroup, prices map[string]float64) (SolanaSnapshot, ProtocolSummary) {
+	snapshot := SolanaSnapshot{ProtocolID: info.ID, ProtocolName: info.Name, Account: owner, Slot: slot}
+	summary := ProtocolSummary{ProtocolID: info.ID, ProtocolName: info.Name}
+	valued := false
+	for _, group := range groups {
+		var asset, debt float64
+		priced := true
+		for i := range group.Components {
+			component := &group.Components[i]
+			summary.ComponentCount++
+			price := component.PriceUSD
+			if price == nil {
+				if quote, ok := prices[component.Token.Mint]; ok {
+					price = &quote
+				}
+			}
+			if price == nil {
+				priced = false
+				continue
+			}
+			amount, _ := new(big.Int).SetString(component.AmountRaw, 10)
+			value := suiComponentValue(amount, component.Token.Decimals, *price)
+			component.PriceUSD, component.ValueUSD = price, &value
+			summary.PricedComponents++
+			if component.Kind == "debt" {
+				debt += value
+			} else {
+				asset += value
+			}
+		}
+		if priced {
+			// A group's totals count only when the whole group is valued, so a summary never
+			// mixes half a position into its assets.
+			total := asset - debt
+			group.ValueUSD = &total
+			valued = true
+			summary.AssetUSD += asset
+			summary.DebtUSD += debt
+			summary.TotalUSD += total
+		} else {
+			group.Receipts = nil
+		}
+		snapshot.Groups = append(snapshot.Groups, group)
+	}
+	if valued {
+		total := summary.TotalUSD
+		snapshot.ValueUSD = &total
+	}
+	return snapshot, summary
+}

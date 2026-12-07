@@ -466,6 +466,18 @@ the `sui.rpc.v2` services a fullnode, or a proxy in front of one, serves. The ru
   `status.Code`, and never the endpoint: transport-level statuses drop their message because grpc
   spells the dial target out in it.
 
+## Solana reads
+
+A host reads Solana only through `SolanaEngine.Scan` (`solana_*.go`). Each protocol is a source
+(the accounts it needs, given the account's holdings) and a decoder (raw accounts to unpriced
+groups); a history phase may swap the source, never the decoder. Holdings come from the engine's
+own `getTokenAccountsByOwner` scan under both token programs, in raw amounts: never from a wallet
+provider's display quantities. A group names the wallet tokens it stands for in `Receipts`, and
+only a group valued in full keeps them, so a position that could not be priced never makes the
+host drop the wallet's own valuation of its receipt. A decoder checks the owning program and the
+fields that tie an account to what it values (a stake pool's mint) before trusting its numbers,
+and a decode failure costs only its protocol.
+
 ## Historical valuation
 
 A scan pinned to fixed blocks holds what the account had then, so the engine
