@@ -1,7 +1,7 @@
 # Sentio Portfolio
 
 `sentio-portfolio` is the pure Go calculation kernel for wallet protocol
-positions on Ethereum, BSC, Base, Arbitrum, and Sui. It owns protocol adapters,
+positions on Ethereum, BSC, Base, Arbitrum, Sui, and Solana. It owns protocol adapters,
 latest/fixed-block RPC reads, account attribution, index-backed position reads,
 and valuation aggregation.
 
@@ -116,6 +116,16 @@ for every advertised chain before the engine can start; genesis support is
 spelled out rather than inferred from a zero value. Adapters continue to gate
 later markets, vaults, rewards, and replacement contracts with their narrower
 component deployment windows.
+
+Solana accounts are read by a `SolanaEngine`, built with `NewSolanaEngine(SolanaConfig{…})` from a
+`SolanaReader` (`NewSolanaRPC` over any JSON-RPC endpoint) and `SolanaPrices`. It reads DeFi
+positions only, at the chain head: liquid staking tokens valued at what their stake pool redeems
+them for (`jito-liquid-staking`, `binance-staked-sol`, `jupiter-staked-sol`,
+`sanctum-validator-lsts`, from the checked-in `solana-lsts.json`) and JLP at the pool's assets
+under management per JLP (`jupiter-perpetual-exchange`). It reads the account's token accounts
+itself, under both token programs, rather than taking holdings from a wallet provider. The host
+reports the wallet: a valued group names the wallet tokens it stands for in `Receipts`, so the host
+drops those rows instead of counting them twice.
 
 Sui accounts are read by a `SuiEngine`, built with `NewSuiEngine(engine, SuiConfig{…})` from the
 `Engine` whose indexer lane, observer and `SentioIndexers` it shares. It covers direct wallet
