@@ -259,53 +259,61 @@ func solanaOrca(info SolanaProtocolInfo) solanaProtocol {
 		},
 		decode: func(in solanaInput) solanaPosition {
 			read := walk(in)
-			if read.err != nil {
-				return solanaPosition{err: read.err}
-			}
-			var position solanaPosition
+			// A position that fails is reported; the others are still read.
+			position := solanaPosition{err: read.err}
 			for _, held := range read.positions {
 				if held.liquidity.Sign() == 0 {
 					continue
 				}
-				account := in.accounts[held.whirlpool]
-				if account == nil {
-					return solanaPosition{err: fmt.Errorf("whirlpool %s not found", held.whirlpool)}
-				}
-				pool, err := solanaOrcaParseWhirlpool(account)
+				group, err := solanaOrcaGroup(in, held)
 				if err != nil {
-					return solanaPosition{err: fmt.Errorf("whirlpool %s: %w", held.whirlpool, err)}
+					position.fail(fmt.Errorf("position %s: %w", held.address, err))
+					continue
 				}
-				tokens := make([]SolanaToken, 2)
-				for i, mint := range []string{pool.mintA, pool.mintB} {
-					_, decimals, err := solanaParseMint(in.accounts[mint])
-					if err != nil {
-						return solanaPosition{err: fmt.Errorf("mint %s: %w", mint, err)}
-					}
-					tokens[i] = SolanaToken{Mint: mint, Decimals: decimals}
-				}
-				lower, err := solanaOrcaSqrtPrice(held.lower)
-				if err != nil {
-					return solanaPosition{err: err}
-				}
-				upper, err := solanaOrcaSqrtPrice(held.upper)
-				if err != nil {
-					return solanaPosition{err: err}
-				}
-				a, b := suiCLMMAmounts(held.liquidity, pool.price, lower, upper)
-				position.groups = append(position.groups, SolanaGroup{
-					ID: "orca:" + held.address,
-					Components: []SolanaComponent{
-						{Kind: "asset", Token: tokens[0], AmountRaw: a.String()},
-						{Kind: "asset", Token: tokens[1], AmountRaw: b.String()},
-					},
-					Metadata: map[string]any{
-						"position": held.address, "positionNft": held.nft, "whirlpool": held.whirlpool,
-						"tickLower": held.lower, "tickUpper": held.upper, "liquidity": held.liquidity.String(),
-					},
-				})
+				position.groups = append(position.groups, group)
 			}
 			slices.SortFunc(position.groups, func(a, b SolanaGroup) int { return strings.Compare(a.ID, b.ID) })
 			return position
 		},
 	}
+}
+
+// solanaOrcaGroup values one Orca position from its whirlpool and the whirlpool's mints.
+func solanaOrcaGroup(in solanaInput, held *solanaOrcaPosition) (SolanaGroup, error) {
+	account := in.accounts[held.whirlpool]
+	if account == nil {
+		return SolanaGroup{}, fmt.Errorf("whirlpool %s not found", held.whirlpool)
+	}
+	pool, err := solanaOrcaParseWhirlpool(account)
+	if err != nil {
+		return SolanaGroup{}, fmt.Errorf("whirlpool %s: %w", held.whirlpool, err)
+	}
+	tokens := make([]SolanaToken, 2)
+	for i, mint := range []string{pool.mintA, pool.mintB} {
+		_, decimals, err := solanaParseMint(in.accounts[mint])
+		if err != nil {
+			return SolanaGroup{}, fmt.Errorf("mint %s: %w", mint, err)
+		}
+		tokens[i] = SolanaToken{Mint: mint, Decimals: decimals}
+	}
+	lower, err := solanaOrcaSqrtPrice(held.lower)
+	if err != nil {
+		return SolanaGroup{}, err
+	}
+	upper, err := solanaOrcaSqrtPrice(held.upper)
+	if err != nil {
+		return SolanaGroup{}, err
+	}
+	a, b := suiCLMMAmounts(held.liquidity, pool.price, lower, upper)
+	return SolanaGroup{
+		ID: "orca:" + held.address,
+		Components: []SolanaComponent{
+			{Kind: "asset", Token: tokens[0], AmountRaw: a.String()},
+			{Kind: "asset", Token: tokens[1], AmountRaw: b.String()},
+		},
+		Metadata: map[string]any{
+			"position": held.address, "positionNft": held.nft, "whirlpool": held.whirlpool,
+			"tickLower": held.lower, "tickUpper": held.upper, "liquidity": held.liquidity.String(),
+		},
+	}, nil
 }

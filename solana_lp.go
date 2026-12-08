@@ -109,6 +109,13 @@ func (l *solanaRaydiumLookup) resolve(mints []string) (map[string]string, error)
 	return l.pools, l.err
 }
 
+// checked tells the resolver which of its pairs the chain confirmed and which it refused.
+func (l *solanaRaydiumLookup) checked(confirmed, rejected map[string]string) {
+	if l.resolver != nil && len(confirmed)+len(rejected) > 0 {
+		l.resolver.RaydiumPoolsChecked(confirmed, rejected)
+	}
+}
+
 // solanaLPMints lists the held mints whose mint account may say they are LP tokens: every held
 // mint but the receipts other protocols already claim and single units (NFT candidates).
 func solanaLPMints(holdings map[string]*big.Int) ([]string, error) {
@@ -276,14 +283,16 @@ func solanaLPProtocol(info SolanaProtocolInfo) solanaProtocol {
 			return out
 		}
 		if !pump && len(raydium) > 0 {
+			// A partial answer is used as is: a mint left unresolved is reported, the others read.
 			pools, err := in.raydium.resolve(raydium)
-			if err != nil {
-				return walked{err: fmt.Errorf("Raydium pool lookup: %w", err)}
-			}
 			for _, mint := range raydium {
 				pool, ok := pools[mint]
 				if !ok {
-					out.err = errors.Join(out.err, fmt.Errorf("no Raydium pool found for LP mint %s", mint))
+					if err != nil {
+						out.err = errors.Join(out.err, fmt.Errorf("LP mint %s: Raydium pool lookup: %w", mint, err))
+					} else {
+						out.err = errors.Join(out.err, fmt.Errorf("no Raydium pool found for LP mint %s", mint))
+					}
 					continue
 				}
 				out.held = append(out.held, solanaLPHeld{mint: mint, pool: pool, authority: authorities[mint]})
@@ -310,11 +319,11 @@ func solanaLPProtocol(info SolanaProtocolInfo) solanaProtocol {
 		accounts: func(in solanaInput) []string { return walk(in).want },
 		decode: func(in solanaInput) solanaPosition {
 			read := walk(in)
-			var position solanaPosition
-			var errs []error
-			if read.err != nil {
-				errs = append(errs, read.err)
-			}
+			position := solanaPosition{err: read.err}
+			// What the chain made of each resolved Raydium pair goes back to the resolver, so it
+			// keeps only pairs the chain confirmed.
+			confirmed, rejected := map[string]string{}, map[string]string{}
+			defer func() { in.raydium.checked(confirmed, rejected) }()
 			for _, held := range read.held {
 				pool, err := solanaLPParse(pump, in, held)
 				if err != nil {
@@ -322,18 +331,21 @@ func solanaLPProtocol(info SolanaProtocolInfo) solanaProtocol {
 					if pump {
 						continue
 					}
-					errs = append(errs, fmt.Errorf("LP mint %s: %w", held.mint, err))
+					if _, wasRead := in.accounts[held.pool]; wasRead {
+						rejected[held.mint] = held.pool
+					}
+					position.fail(fmt.Errorf("LP mint %s: %w", held.mint, err))
 					continue
+				}
+				if !pump {
+					confirmed[held.mint] = held.pool
 				}
 				group, err := solanaLPGroup(info, in, held, pool)
 				if err != nil {
-					errs = append(errs, fmt.Errorf("LP mint %s: %w", held.mint, err))
+					position.fail(fmt.Errorf("LP mint %s: %w", held.mint, err))
 					continue
 				}
 				position.groups = append(position.groups, group)
-			}
-			if err := errors.Join(errs...); err != nil {
-				return solanaPosition{err: err}
 			}
 			slices.SortFunc(position.groups, func(a, b SolanaGroup) int { return strings.Compare(a.ID, b.ID) })
 			return position

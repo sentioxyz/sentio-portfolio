@@ -92,8 +92,8 @@ func TestSolanaKaminoValuesAPlainObligation(t *testing.T) {
 
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{testWSOLMint: 100, testUSDCMint: 1}).
 		Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaKaminoProtocol: {}}})
-	if len(response.Errors) != 0 {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 0 {
+		t.Fatalf("errors %+v", failures(response))
 	}
 	kamino := findSolanaSnapshot(response, solanaKaminoProtocol)
 	if kamino == nil || len(kamino.Groups) != 1 {
@@ -124,8 +124,8 @@ func TestSolanaKaminoRejectsAnotherOwnersObligation(t *testing.T) {
 	}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{}).
 		Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaKaminoProtocol: {}}})
-	if len(response.Errors) != 1 || response.Errors[0].ProtocolID != solanaKaminoProtocol {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].ProtocolID != solanaKaminoProtocol {
+		t.Fatalf("errors %+v", failures(response))
 	}
 }
 
@@ -163,16 +163,16 @@ func TestSolanaJupiterLendValuesJLTokens(t *testing.T) {
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{testUSDCMint: 1}).
 		Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaJupiterLendProtocol: {}}})
 	snapshot := findSolanaSnapshot(response, solanaJupiterLendProtocol)
-	if len(response.Errors) != 0 || snapshot == nil || snapshot.Groups[0].Components[0].AmountRaw != "5000000" ||
+	if len(failures(response)) != 0 || snapshot == nil || snapshot.Groups[0].Components[0].AmountRaw != "5000000" ||
 		snapshot.Groups[0].Receipts[0].Mint != jlUSDC.JLMint || *snapshot.ValueUSD != 5 {
-		t.Fatalf("4 jlUSDC at 1.25: %+v %+v", snapshot, response.Errors)
+		t.Fatalf("4 jlUSDC at 1.25: %+v %+v", snapshot, failures(response))
 	}
 	// A lending account of another mint must not value it.
 	putKey(data, solanaJupiterLendingMint, testWSOLMint)
 	response = newTestSolanaEngine(t, reader, fakeSolanaPrices{testUSDCMint: 1}).
 		Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaJupiterLendProtocol: {}}})
-	if len(response.Errors) != 1 || findSolanaSnapshot(response, solanaJupiterLendProtocol) != nil {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || findSolanaSnapshot(response, solanaJupiterLendProtocol) != nil {
+		t.Fatalf("errors %+v", failures(response))
 	}
 }
 
@@ -194,8 +194,8 @@ func TestSolanaReserveReadFailureCostsOnlyKamino(t *testing.T) {
 		failAccounts: testKaminoSOLReserve,
 	}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{"": 1}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
-	if len(response.Errors) != 1 || response.Errors[0].ProtocolID != solanaKaminoProtocol {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].ProtocolID != solanaKaminoProtocol {
+		t.Fatalf("errors %+v", failures(response))
 	}
 	if findSolanaSnapshot(response, "jito-liquid-staking") == nil {
 		t.Fatal("JitoSOL, read in the first round, is still valued")
