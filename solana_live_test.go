@@ -31,7 +31,7 @@ func TestSolanaLiveScan(t *testing.T) {
 		}
 		for _, snapshot := range response.Snapshots {
 			for _, group := range snapshot.Groups {
-				t.Logf("%s %s %s: receipts %v, components %+v", address, snapshot.ProtocolID, group.Label, group.Receipts, group.Components)
+				t.Logf("%s %s %s: receipts %v, components %+v, metadata %v", address, snapshot.ProtocolID, group.Label, group.Receipts, group.Components, group.Metadata)
 			}
 		}
 	}

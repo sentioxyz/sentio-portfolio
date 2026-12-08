@@ -125,7 +125,9 @@ them for (`jito-liquid-staking`, `binance-staked-sol`, `jupiter-staked-sol`,
 under management per JLP (`jupiter-perpetual-exchange`); Kamino Lend obligations (`kamino-lend`:
 each market's plain obligation, found by its address, deposits and debt accrued to the read the way
 a reserve refresh accrues them; multiply and leverage obligations are not discovered) and Jupiter
-Lend Earn jlTokens (`jupiter-lend`, at their stored exchange price; borrow vaults are not read). It reads the account's token accounts
+Lend Earn jlTokens (`jupiter-lend`, at their stored exchange price; borrow vaults are not read); and Orca Whirlpool positions (`orca-dex`: position NFTs under either token
+program and position bundles, valued at the whirlpool's price, fees and rewards owed not counted).
+Components carry no symbol where the chain has none: the host names them. It reads the account's token accounts
 itself, under both token programs, rather than taking holdings from a wallet provider. The host
 reports the wallet: a valued group names the wallet tokens it stands for in `Receipts`, so the host
 drops those rows instead of counting them twice.
