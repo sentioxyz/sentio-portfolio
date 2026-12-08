@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,8 @@ type fakeSolanaReader struct {
 	accounts map[string]*SolanaAccount
 	err      error
 	reads    [][]string
+	// failAccounts fails a MultipleAccounts read that includes this address.
+	failAccounts string
 }
 
 func (r *fakeSolanaReader) TokenAccountsByOwner(_ context.Context, _ string, program string) ([]SolanaTokenAccount, uint64, error) {
@@ -32,6 +35,9 @@ func (r *fakeSolanaReader) TokenAccountsByOwner(_ context.Context, _ string, pro
 
 func (r *fakeSolanaReader) MultipleAccounts(_ context.Context, addresses []string) ([]*SolanaAccount, uint64, error) {
 	r.reads = append(r.reads, addresses)
+	if r.failAccounts != "" && slices.Contains(addresses, r.failAccounts) {
+		return nil, 0, errors.New("read timed out")
+	}
 	out := make([]*SolanaAccount, len(addresses))
 	for i, address := range addresses {
 		out[i] = r.accounts[address]
@@ -231,10 +237,11 @@ func TestSolanaEngineReportsEveryProtocolWhenTheScanFails(t *testing.T) {
 	}
 }
 
-func TestSolanaEngineReadsNoAccountsForAnEmptyWallet(t *testing.T) {
+func TestSolanaEngineReadsOnlyObligationsForAnEmptyWallet(t *testing.T) {
 	reader := &fakeSolanaReader{}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
-	if len(response.Errors) != 0 || len(response.Snapshots) != 0 || len(reader.reads) != 0 {
+	// Only Kamino's obligation addresses are read: they are derived from the owner, not its holdings.
+	if len(response.Errors) != 0 || len(response.Snapshots) != 0 || len(reader.reads) != 1 || len(reader.reads[0]) != len(solanaKaminoMarkets) {
 		t.Fatalf("errors %+v, snapshots %+v, reads %v", response.Errors, response.Snapshots, reader.reads)
 	}
 }
@@ -270,5 +277,19 @@ func TestSolanaLSTTableIsConsistent(t *testing.T) {
 	}
 	if solanaLSTs[testJitoSOLMint].Pool != testJitoSOLPool {
 		t.Fatal("JitoSOL's pool")
+	}
+}
+
+func TestSolanaFindProgramAddress(t *testing.T) {
+	// The associated token account of a wallet's JitoSOL, read from mainnet.
+	owner, _ := solanaDecodeKey("9DrvZvyWh1HuAoZxvYWMvkf2XCzryCpGgHqrMjyDWpmo")
+	program, _ := solanaDecodeKey(solanaTokenProgram)
+	mint, _ := solanaDecodeKey(testJitoSOLMint)
+	got, err := solanaFindProgramAddress([][]byte{owner, program, mint}, "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
+	if err != nil || got != "EJC7dnqb4PUFoXEn7BCah3di91qYCVo7CVmgQ5md7StH" {
+		t.Fatalf("got %s, %v", got, err)
+	}
+	if key, _ := solanaDecodeKey(testSolanaOwner); !solanaOnCurve(key) {
+		t.Fatal("a wallet is on the curve")
 	}
 }

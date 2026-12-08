@@ -3,6 +3,8 @@ package portfolio
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"sort"
@@ -140,12 +142,27 @@ type solanaPosition struct {
 	err    error
 }
 
+// solanaInput is what a protocol reads from: the owner, its holdings by mint, the accounts read so
+// far, and the slot and time they were read at.
+type solanaInput struct {
+	owner    string
+	holdings map[string]*big.Int
+	accounts map[string]*SolanaAccount
+	slot     uint64
+	now      time.Time
+}
+
+// solanaMaxReadRounds bounds how many times a protocol may ask for accounts that depend on the
+// accounts it already read: an obligation, then its reserves.
+const solanaMaxReadRounds = 3
+
 // solanaProtocol decodes one protocol from the account's holdings and the accounts it asked for.
 type solanaProtocol struct {
 	info SolanaProtocolInfo
-	// accounts lists what decode needs read, given what the account holds.
-	accounts func(holdings map[string]*big.Int) []string
-	decode   func(holdings map[string]*big.Int, accounts map[string]*SolanaAccount) solanaPosition
+	// accounts lists what decode needs read, given what is read so far. It is asked again after
+	// each round until it names nothing new.
+	accounts func(in solanaInput) []string
+	decode   func(in solanaInput) solanaPosition
 }
 
 // Scan reads the selected protocols of owner at the head and values them.
@@ -172,23 +189,49 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	}
 	response.Slot = slot
 
-	wanted := map[string]bool{}
-	for _, protocol := range selected {
-		for _, address := range protocol.accounts(holdings) {
-			wanted[address] = true
+	in := solanaInput{owner: owner, holdings: holdings, accounts: map[string]*SolanaAccount{}, slot: slot, now: e.now()}
+	// A read that fails costs only the protocols that asked for it: they are reported unread and
+	// ask for nothing more, while the others go on to be decoded.
+	readFailed := make([]error, len(selected))
+	for range solanaMaxReadRounds {
+		wanted := map[string]bool{}
+		askedBy := map[string][]int{}
+		for i, protocol := range selected {
+			if readFailed[i] != nil {
+				continue
+			}
+			for _, address := range protocol.accounts(in) {
+				if _, read := in.accounts[address]; !read {
+					wanted[address] = true
+					askedBy[address] = append(askedBy[address], i)
+				}
+			}
 		}
+		if len(wanted) == 0 {
+			break
+		}
+		accounts, slot, err := e.accounts(ctx, wanted)
+		if err != nil {
+			for address := range wanted {
+				for _, i := range askedBy[address] {
+					readFailed[i] = err
+				}
+			}
+			continue
+		}
+		maps.Copy(in.accounts, accounts)
+		in.slot = max(in.slot, slot)
 	}
-	accounts, slot, err := e.accounts(ctx, wanted)
-	if err != nil {
-		failAll(selected, "failed to read protocol accounts: "+PublicError(err))
-		return response
-	}
-	response.Slot = max(response.Slot, slot)
+	response.Slot = in.slot
 
 	positions := make([]solanaPosition, len(selected))
 	mints := map[string]bool{}
 	for i, protocol := range selected {
-		positions[i] = protocol.decode(holdings, accounts)
+		if readFailed[i] != nil {
+			positions[i] = solanaPosition{err: fmt.Errorf("failed to read protocol accounts: %w", readFailed[i])}
+			continue
+		}
+		positions[i] = protocol.decode(in)
 		for _, group := range positions[i].groups {
 			for _, component := range group.Components {
 				if component.PriceUSD == nil {
