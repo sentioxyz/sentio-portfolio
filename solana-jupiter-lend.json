@@ -1,0 +1,12 @@
+[
+  {"jlMint": "GcV9tEj62VncGithz4o4N9x6HWXARxuRgEAYk9zahNA8", "symbol": "jlEURC", "mint": "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr", "underlying": "EURC", "decimals": 6, "lending": "3vejrc7HzHszWjn5YpntjiQEtJNB4Yd1Fff2cs9Hh7JZ"},
+  {"jlMint": "9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D", "symbol": "jlUSDC", "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "underlying": "USDC", "decimals": 6, "lending": "2vVYHYM8VYnvZqQWpTJSj8o8DBf1wM8pVs3bsTgYZiqJ"},
+  {"jlMint": "2uQsyo1fXXQkDtcpXnLofWy88PxcvnfH2L8FPSE62FVU", "symbol": "jlWSOL", "mint": "So11111111111111111111111111111111111111112", "underlying": "SOL", "decimals": 9, "lending": "BeAqbxfrcXmzEYT2Ra62oW2MqkuFDHaCtps47Mzg6Zj3"},
+  {"jlMint": "Cmn4v2wipYV41dkakDvCgFJpxhtaaKt11NyWV8pjSE8A", "symbol": "jlUSDT", "mint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", "underlying": "USDT", "decimals": 6, "lending": "F7tLdeF2YZZex9MR8HgGggyFiz7UU2UgUube2tmfwNPE"},
+  {"jlMint": "9fvHrYNw1A8Evpcj7X2yy4k4fT7nNHcA9L6UsamNHAif", "symbol": "jlUSDG", "mint": "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH", "underlying": "USDG", "decimals": 6, "lending": "xRVWEc2J4o5BPxEaiZ6jKyvcNmFovrVuYhuowp9hPM4"},
+  {"jlMint": "j14XLJZSVMcUYpAfajdZRpnfHUpJieZHS4aPektLWvh", "symbol": "jlUSDS", "mint": "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", "underlying": "USDS", "decimals": 6, "lending": "Ey9UTFK5KDMZJuHqndU8kYrSrWHQb5uQqNEaTk57Toc"},
+  {"jlMint": "6BpeNESacFaET8sftkWhAt8XK8CXEd5x3MRZ3Kp1fSsC", "symbol": "jlUSDV", "mint": "8smindLdDuySY6i2bStQX9o8DVhALCXCMbNxD98unx35", "underlying": "USDCV", "decimals": 2, "lending": "4UmyBTSk9EWuqLP7dAhaxfAvBZif5RGXrw8fqh4N7CAu"},
+  {"jlMint": "3MVENCxuKjJrmc9F45o6H7RcB8EGHZjh7HWD7pvZFHvv", "symbol": "jlEURCV", "mint": "DghpMkatCiUsofbTmid3M3kAbDTPqDwKiYHnudXeGG52", "underlying": "EURCV", "decimals": 2, "lending": "FqyvnPQC8E8SpxWtpvGVp3C1BpyxWQ8ZV58tn7KUH2gw"},
+  {"jlMint": "7GxATsNMnaC88vdwd2t3mwrFuQwwGvmYPrUQ4D6FotXk", "symbol": "jlJUPUSD", "mint": "JuprjznTrTSp2UFa3ZBUFgwdAmtZCq4MQCwysN55USD", "underlying": "JUPUSD", "decimals": 6, "lending": "papYEgeG5uPE4niUWZhihUUzVVotJn1mAWbYo2UBSHi"},
+  {"jlMint": "7bMB32TVrWYSmH95uSPvhBEZBdq3MTPqmVqxkDdyxHPu", "symbol": "jlUSDGO", "mint": "72puLt71H93Z9CzHuBRTwFpL4TG3WZUhnoCC7p8gxigu", "underlying": "USDGO", "decimals": 6, "lending": "FA7SPGgcfRX1sHywACQhGqtEEaoWCr9bjZ5LbFDqV7Mi"}
+]

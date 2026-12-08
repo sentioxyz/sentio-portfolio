@@ -122,7 +122,10 @@ Solana accounts are read by a `SolanaEngine`, built with `NewSolanaEngine(Solana
 positions only, at the chain head: liquid staking tokens valued at what their stake pool redeems
 them for (`jito-liquid-staking`, `binance-staked-sol`, `jupiter-staked-sol`,
 `sanctum-validator-lsts`, from the checked-in `solana-lsts.json`) and JLP at the pool's assets
-under management per JLP (`jupiter-perpetual-exchange`). It reads the account's token accounts
+under management per JLP (`jupiter-perpetual-exchange`); Kamino Lend obligations (`kamino-lend`:
+each market's plain obligation, found by its address, deposits and debt accrued to the read the way
+a reserve refresh accrues them; multiply and leverage obligations are not discovered) and Jupiter
+Lend Earn jlTokens (`jupiter-lend`, at their stored exchange price; borrow vaults are not read). It reads the account's token accounts
 itself, under both token programs, rather than taking holdings from a wallet provider. The host
 reports the wallet: a valued group names the wallet tokens it stands for in `Receipts`, so the host
 drops those rows instead of counting them twice.

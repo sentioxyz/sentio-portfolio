@@ -20,14 +20,21 @@ var solanaProtocols = []SolanaProtocolInfo{
 	{ID: "jupiter-staked-sol", Name: "Jupiter Staked SOL"},
 	{ID: "sanctum-validator-lsts", Name: "Sanctum Validator LSTs"},
 	{ID: "jupiter-perpetual-exchange", Name: "Jupiter Perpetual Exchange"},
+	{ID: solanaKaminoProtocol, Name: "Kamino Lend"},
+	{ID: solanaJupiterLendProtocol, Name: "Jupiter Lend"},
 }
 
 var solanaProtocolTable = func() []solanaProtocol {
 	table := make([]solanaProtocol, 0, len(solanaProtocols))
 	for _, info := range solanaProtocols {
-		if info.ID == solanaJLPProtocol {
+		switch info.ID {
+		case solanaJLPProtocol:
 			table = append(table, solanaJLP(info))
-		} else {
+		case solanaKaminoProtocol:
+			table = append(table, solanaKamino(info))
+		case solanaJupiterLendProtocol:
+			table = append(table, solanaJupiterLend(info))
+		default:
 			table = append(table, solanaLSTProtocol(info))
 		}
 	}
@@ -91,21 +98,21 @@ func solanaLSTProtocol(info SolanaProtocolInfo) solanaProtocol {
 	}
 	return solanaProtocol{
 		info: info,
-		accounts: func(holdings map[string]*big.Int) []string {
+		accounts: func(in solanaInput) []string {
 			var pools []string
-			for _, lst := range held(holdings) {
+			for _, lst := range held(in.holdings) {
 				pools = append(pools, lst.Pool)
 			}
 			return pools
 		},
-		decode: func(holdings map[string]*big.Int, accounts map[string]*SolanaAccount) solanaPosition {
+		decode: func(in solanaInput) solanaPosition {
 			var position solanaPosition
-			for _, lst := range held(holdings) {
-				lamports, err := solanaRedeem(lst, holdings[lst.Mint], accounts[lst.Pool])
+			for _, lst := range held(in.holdings) {
+				lamports, err := solanaRedeem(lst, in.holdings[lst.Mint], in.accounts[lst.Pool])
 				if err != nil {
 					return solanaPosition{err: fmt.Errorf("%s stake pool: %w", lst.Symbol, err)}
 				}
-				amount := holdings[lst.Mint].String()
+				amount := in.holdings[lst.Mint].String()
 				position.groups = append(position.groups, SolanaGroup{
 					ID:         "lst:" + lst.Mint,
 					Label:      lst.Symbol,
@@ -158,18 +165,18 @@ const (
 func solanaJLP(info SolanaProtocolInfo) solanaProtocol {
 	return solanaProtocol{
 		info: info,
-		accounts: func(holdings map[string]*big.Int) []string {
-			if holdings[solanaJLPMint] == nil {
+		accounts: func(in solanaInput) []string {
+			if in.holdings[solanaJLPMint] == nil {
 				return nil
 			}
 			return []string{solanaJLPPool, solanaJLPMint}
 		},
-		decode: func(holdings map[string]*big.Int, accounts map[string]*SolanaAccount) solanaPosition {
-			amount := holdings[solanaJLPMint]
+		decode: func(in solanaInput) solanaPosition {
+			amount := in.holdings[solanaJLPMint]
 			if amount == nil {
 				return solanaPosition{}
 			}
-			price, err := solanaJLPPrice(accounts[solanaJLPPool], accounts[solanaJLPMint])
+			price, err := solanaJLPPrice(in.accounts[solanaJLPPool], in.accounts[solanaJLPMint])
 			if err != nil {
 				return solanaPosition{err: fmt.Errorf("JLP pool: %w", err)}
 			}

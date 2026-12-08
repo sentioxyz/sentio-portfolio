@@ -476,7 +476,10 @@ provider's display quantities. A group names the wallet tokens it stands for in 
 only a group valued in full keeps them, so a position that could not be priced never makes the
 host drop the wallet's own valuation of its receipt. A decoder checks the owning program and the
 fields that tie an account to what it values (a stake pool's mint) before trusting its numbers,
-and a decode failure costs only its protocol.
+and a decode failure costs only its protocol. A protocol may ask for accounts in rounds (an
+obligation, then the reserves it names); `solanaMaxReadRounds` bounds them. Discovery never relies
+on `getProgramAccounts`: Alchemy refuses it (HTTP 429) on large programs such as klend, so an
+account is either held in the scan or derived (`solanaFindProgramAddress`) from the owner.
 
 ## Historical valuation
 
