@@ -33,7 +33,17 @@ type SolanaPriceFailure struct {
 type SolanaConfig struct {
 	Reader SolanaReader
 	Prices SolanaPrices
-	Now    func() time.Time
+	// Pools finds Raydium pools by LP mint, which the chain cannot answer; nil leaves Raydium
+	// positions unread, reported as such.
+	Pools SolanaPoolResolver
+	Now   func() time.Time
+}
+
+// SolanaPoolResolver finds the Raydium pool (AMM v4 or CPMM) of each LP mint. A mint it does not
+// know is absent from the result. The engine checks every answer against the pool account before
+// using it, so a resolver need only find addresses.
+type SolanaPoolResolver interface {
+	RaydiumPools(ctx context.Context, lpMints []string) (map[string]string, error)
 }
 
 // SolanaEngine reads a Solana account's DeFi positions at the chain head. It reads the account's
@@ -45,6 +55,7 @@ type SolanaConfig struct {
 type SolanaEngine struct {
 	reader SolanaReader
 	prices SolanaPrices
+	pools  SolanaPoolResolver
 	now    func() time.Time
 }
 
@@ -52,7 +63,7 @@ func NewSolanaEngine(config SolanaConfig) (*SolanaEngine, error) {
 	if config.Reader == nil || config.Prices == nil {
 		return nil, errors.New("a Solana engine needs a reader and prices")
 	}
-	e := &SolanaEngine{reader: config.Reader, prices: config.Prices, now: config.Now}
+	e := &SolanaEngine{reader: config.Reader, prices: config.Prices, pools: config.Pools, now: config.Now}
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -150,6 +161,8 @@ type solanaInput struct {
 	accounts map[string]*SolanaAccount
 	slot     uint64
 	now      time.Time
+	// raydium resolves Raydium LP mints to pools, once per scan.
+	raydium *solanaRaydiumLookup
 }
 
 // solanaMaxReadRounds bounds how many times a protocol may ask for accounts that depend on the
@@ -190,7 +203,8 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	}
 	response.Slot = slot
 
-	in := solanaInput{owner: owner, holdings: holdings, accounts: map[string]*SolanaAccount{}, slot: slot, now: e.now()}
+	in := solanaInput{owner: owner, holdings: holdings, accounts: map[string]*SolanaAccount{}, slot: slot, now: e.now(),
+		raydium: &solanaRaydiumLookup{ctx: ctx, resolver: e.pools}}
 	// A read that fails costs only the protocols that asked for it: they are reported unread and
 	// ask for nothing more, while the others go on to be decoded.
 	readFailed := make([]error, len(selected))
