@@ -127,6 +127,10 @@ each market's plain obligation, found by its address, deposits and debt accrued 
 a reserve refresh accrues them; multiply and leverage obligations are not discovered) and Jupiter
 Lend Earn jlTokens (`jupiter-lend`, at their stored exchange price; borrow vaults are not read); and Orca Whirlpool positions (`orca-dex`: position NFTs under either token
 program and position bundles, valued at the whirlpool's price, fees and rewards owed not counted).
+Raydium AMM v4 and CPMM LP tokens (`raydium-amm`) and PumpSwap LP tokens (`pumpswap`) are found
+by their mint authority and redeemed at the pool's own LP supply, net of what the pool owes out of
+each vault; a PumpSwap LP mint's authority is its pool, while a Raydium pool is found by the
+host's `SolanaConfig.Pools` (`SolanaPoolResolver`) and checked against the pool account.
 Components carry no symbol where the chain has none: the host names them. It reads the account's token accounts
 itself, under both token programs, rather than taking holdings from a wallet provider. The host
 reports the wallet: a valued group names the wallet tokens it stands for in `Receipts`, so the host

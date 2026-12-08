@@ -2,6 +2,9 @@ package portfolio
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -19,7 +22,14 @@ func TestSolanaLiveScan(t *testing.T) {
 	if endpoint == "" || addresses == "" {
 		t.Skip("set PORTFOLIO_SOLANA_RPC_URL and PORTFOLIO_SOLANA_LIVE_ADDRESSES to scan real accounts")
 	}
-	engine := newTestSolanaEngine(t, NewSolanaRPC(endpoint, nil), fakeSolanaPrices{"": 1, testWSOLMint: 1, testUSDCMint: 1})
+	engine, err := NewSolanaEngine(SolanaConfig{
+		Reader: NewSolanaRPC(endpoint, nil),
+		Prices: fakeSolanaPrices{"": 1, testWSOLMint: 1, testUSDCMint: 1},
+		Pools:  raydiumAPIPools{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, address := range strings.Split(addresses, ",") {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		response := engine.Scan(ctx, strings.TrimSpace(address), SolanaScanOptions{})
@@ -35,4 +45,37 @@ func TestSolanaLiveScan(t *testing.T) {
 			}
 		}
 	}
+}
+
+// raydiumAPIPools resolves LP mints through Raydium's public API, as a host would.
+type raydiumAPIPools struct{}
+
+func (raydiumAPIPools) RaydiumPools(ctx context.Context, lpMints []string) (map[string]string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api-v3.raydium.io/pools/info/lps?lps="+url.QueryEscape(strings.Join(lpMints, ",")), nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	var body struct {
+		Data []*struct {
+			ID     string `json:"id"`
+			LPMint struct {
+				Address string `json:"address"`
+			} `json:"lpMint"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	pools := map[string]string{}
+	for _, pool := range body.Data {
+		if pool != nil {
+			pools[pool.LPMint.Address] = pool.ID
+		}
+	}
+	return pools, nil
 }
