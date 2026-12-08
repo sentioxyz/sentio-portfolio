@@ -28,32 +28,44 @@ const (
 	solanaLPMaxMints = 500
 
 	// AMM v4 AmmInfo (752 bytes, no discriminator).
-	solanaAMMSize          = 752
-	solanaAMMCoinDecimals  = 32
-	solanaAMMPCDecimals    = 40
-	solanaAMMNeedTakeCoin  = 192
-	solanaAMMNeedTakePC    = 200
-	solanaAMMCoinVault     = 336
-	solanaAMMPCVault       = 368
-	solanaAMMCoinMint      = 400
-	solanaAMMPCMint        = 432
-	solanaAMMLPMint        = 464
-	solanaAMMLPAmount      = 720
-	solanaCPMMSize         = 637
-	solanaCPMMVault0       = 72
-	solanaCPMMVault1       = 104
-	solanaCPMMLPMint       = 136
-	solanaCPMMMint0        = 168
-	solanaCPMMMint1        = 200
-	solanaCPMMMint0Dec     = 331
-	solanaCPMMMint1Dec     = 332
-	solanaCPMMLPSupply     = 333
-	solanaCPMMProtocolFee0 = 341
-	solanaCPMMProtocolFee1 = 349
-	solanaCPMMFundFee0     = 357
-	solanaCPMMFundFee1     = 365
-	solanaCPMMCreatorFee0  = 397
-	solanaCPMMCreatorFee1  = 405
+	solanaAMMSize         = 752
+	solanaAMMCoinDecimals = 32
+	solanaAMMPCDecimals   = 40
+	solanaAMMNeedTakeCoin = 192
+	solanaAMMNeedTakePC   = 200
+	solanaAMMCoinVault    = 336
+	solanaAMMPCVault      = 368
+	solanaAMMCoinMint     = 400
+	solanaAMMPCMint       = 432
+	solanaAMMLPMint       = 464
+	solanaAMMLPAmount     = 720
+	solanaAMMStatus       = 0
+	solanaAMMSysDecimals  = 120
+	solanaAMMPnLNumerator = 160
+	solanaAMMPnLDenom     = 168
+	solanaAMMTargetOrders = 592
+	// AmmStatus WithdrawOnly: a withdrawal settles no PnL.
+	solanaAMMWithdrawOnly = 3
+	// TargetOrders (no discriminator): owner, 50 buy orders of 16 bytes, padding, then eight
+	// u128 targets and plans before calc_pnl_x and calc_pnl_y.
+	solanaTargetOrdersMinSize = 1056
+	solanaTargetCalcPnLX      = 1024
+	solanaTargetCalcPnLY      = 1040
+	solanaCPMMSize            = 637
+	solanaCPMMVault0          = 72
+	solanaCPMMVault1          = 104
+	solanaCPMMLPMint          = 136
+	solanaCPMMMint0           = 168
+	solanaCPMMMint1           = 200
+	solanaCPMMMint0Dec        = 331
+	solanaCPMMMint1Dec        = 332
+	solanaCPMMLPSupply        = 333
+	solanaCPMMProtocolFee0    = 341
+	solanaCPMMProtocolFee1    = 349
+	solanaCPMMFundFee0        = 357
+	solanaCPMMFundFee1        = 365
+	solanaCPMMCreatorFee0     = 397
+	solanaCPMMCreatorFee1     = 405
 
 	// PumpSwap Pool (Anchor; older pools are shorter, their missing trailing fields zero).
 	solanaPumpBaseMint     = 43
@@ -153,6 +165,14 @@ type solanaLPPool struct {
 	mints    [2]string
 	decimals [2]int // -1 when the pool does not say
 	supply   *big.Int
+	// amm is an AMM v4 pool's state for the PnL a withdrawal settles first; nil for others.
+	amm *solanaAMMPnL
+}
+
+// solanaAMMPnL is what Raydium AMM v4's calc_take_pnl reads besides the vaults.
+type solanaAMMPnL struct {
+	data         []byte // the AmmInfo account
+	targetOrders string
 }
 
 func solanaParseRaydiumPool(account *SolanaAccount, lpMint, authority string) (*solanaLPPool, error) {
@@ -171,6 +191,7 @@ func solanaParseRaydiumPool(account *SolanaAccount, lpMint, authority string) (*
 			mints:    [2]string{solanaKey(data, solanaAMMCoinMint), solanaKey(data, solanaAMMPCMint)},
 			decimals: [2]int{int(data[solanaAMMCoinDecimals]), int(data[solanaAMMPCDecimals])},
 			supply:   solanaU64(data, solanaAMMLPAmount),
+			amm:      &solanaAMMPnL{data: data, targetOrders: solanaKey(data, solanaAMMTargetOrders)},
 		}, nil
 	case solanaRaydiumCPMMAuthority:
 		if account.Owner != solanaRaydiumCPMMProgram || len(data) < solanaCPMMSize || !bytes.Equal(data[:8], solanaCPMMTag) || solanaKey(data, solanaCPMMLPMint) != lpMint {
@@ -272,6 +293,9 @@ func solanaLPProtocol(info SolanaProtocolInfo) solanaProtocol {
 			out.want = append(out.want, held.pool)
 			if pool, err := solanaLPParse(pump, in, held); err == nil {
 				out.want = append(out.want, pool.vaults[0], pool.vaults[1])
+				if pool.amm != nil {
+					out.want = append(out.want, pool.amm.targetOrders)
+				}
 				for i, mint := range pool.mints {
 					if pool.decimals[i] < 0 {
 						out.want = append(out.want, mint)
@@ -338,15 +362,24 @@ func solanaLPGroup(info SolanaProtocolInfo, in solanaInput, held solanaLPHeld, p
 		Metadata: map[string]any{"pool": held.pool, "lpMint": held.mint, "lpAmountRaw": amount.String()},
 		Receipts: []SolanaReceipt{{Mint: held.mint, AmountRaw: amount.String()}},
 	}
+	reserves := make([]*big.Int, 2)
 	for i := range 2 {
 		balance, err := solanaTokenBalance(in.accounts[pool.vaults[i]])
 		if err != nil {
 			return SolanaGroup{}, fmt.Errorf("vault %s: %w", pool.vaults[i], err)
 		}
-		reserve := new(big.Int).Sub(balance, pool.owed[i])
-		if reserve.Sign() < 0 {
-			reserve.SetInt64(0)
+		reserves[i] = new(big.Int).Sub(balance, pool.owed[i])
+		if reserves[i].Sign() < 0 {
+			reserves[i].SetInt64(0)
 		}
+	}
+	if pool.amm != nil {
+		if err := solanaAMMTakePnL(pool.amm, in.accounts[pool.amm.targetOrders], reserves); err != nil {
+			return SolanaGroup{}, err
+		}
+	}
+	for i := range 2 {
+		reserve := new(big.Int).Set(reserves[i])
 		out := reserve.Mul(reserve, amount)
 		out.Quo(out, pool.supply)
 		decimals := pool.decimals[i]
@@ -362,4 +395,62 @@ func solanaLPGroup(info SolanaProtocolInfo, in solanaInput, held solanaLPHeld, p
 		})
 	}
 	return group, nil
+}
+
+// solanaAMMTakePnL settles the PnL Raydium AMM v4 takes out of the reserves before a withdrawal,
+// as its calc_take_pnl does: unless the pool is WithdrawOnly, the growth of the constant product
+// since target_orders' calc_pnl_x/y is split off in the pool's PnL fraction. reserves is coin,
+// pc, already net of the stored need_take_pnl, and is reduced in place.
+//
+// When the reserves fall below the last PnL point the program refuses the withdrawal; the value
+// held is then left as the reserves say rather than reported as nothing.
+func solanaAMMTakePnL(amm *solanaAMMPnL, target *SolanaAccount, reserves []*big.Int) error {
+	data := amm.data
+	if binary.LittleEndian.Uint64(data[solanaAMMStatus:]) == solanaAMMWithdrawOnly {
+		return nil
+	}
+	if target == nil || target.Owner != solanaRaydiumAMMProgram || len(target.Data) < solanaTargetOrdersMinSize {
+		return fmt.Errorf("target orders %s not read", amm.targetOrders)
+	}
+	sys := solanaU64(data, solanaAMMSysDecimals)
+	numerator, denominator := solanaU64(data, solanaAMMPnLNumerator), solanaU64(data, solanaAMMPnLDenom)
+	if sys.Sign() == 0 || denominator.Sign() == 0 {
+		return errors.New("pool has no decimal or PnL scale")
+	}
+	pow := func(decimals byte) *big.Int {
+		return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
+	}
+	coinScale, pcScale := pow(data[solanaAMMCoinDecimals]), pow(data[solanaAMMPCDecimals])
+	coin, pc := reserves[0], reserves[1]
+	calcX := solanaLittleInt(target.Data[solanaTargetCalcPnLX : solanaTargetCalcPnLX+16])
+	calcY := solanaLittleInt(target.Data[solanaTargetCalcPnLY : solanaTargetCalcPnLY+16])
+
+	// x is pc and y is coin, both in the pool's system decimals.
+	x1 := new(big.Int).Quo(new(big.Int).Mul(pc, sys), pcScale)
+	y1 := new(big.Int).Quo(new(big.Int).Mul(coin, sys), coinScale)
+	calcPC := new(big.Int).Quo(new(big.Int).Mul(calcX, pcScale), sys)
+	calcCoin := new(big.Int).Quo(new(big.Int).Mul(calcY, coinScale), sys)
+	if x1.Sign() == 0 || y1.Sign() == 0 || new(big.Int).Mul(pc, coin).Cmp(new(big.Int).Mul(calcPC, calcCoin)) < 0 {
+		return nil
+	}
+	x2 := new(big.Int).Mul(calcX, calcY)
+	x2.Mul(x2, x1).Quo(x2, y1)
+	x2.Sqrt(x2)
+	y2 := new(big.Int).Mul(x2, y1)
+	y2.Quo(y2, x1)
+	diffX, diffY := new(big.Int).Sub(x1, x2), new(big.Int).Sub(y1, y2)
+	if diffX.Sign() < 0 || diffY.Sign() < 0 {
+		return nil
+	}
+	share := func(diff, scale *big.Int) *big.Int {
+		amount := new(big.Int).Quo(new(big.Int).Mul(diff, scale), sys)
+		return amount.Mul(amount, numerator).Quo(amount, denominator)
+	}
+	pcPnL, coinPnL := share(diffX, pcScale), share(diffY, coinScale)
+	if pcPnL.Sign() == 0 || coinPnL.Sign() == 0 {
+		return nil
+	}
+	pc.Sub(pc, pcPnL)
+	coin.Sub(coin, coinPnL)
+	return nil
 }

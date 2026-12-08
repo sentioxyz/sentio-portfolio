@@ -113,3 +113,56 @@ func TestSolanaPumpSwapFindsThePoolByMintAuthority(t *testing.T) {
 		t.Fatalf("a quarter of 800 and of 440-40: %+v", components)
 	}
 }
+
+func TestSolanaRaydiumAMMSettlesPnLBeforeRedeeming(t *testing.T) {
+	const target = "Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp"
+	amm := make([]byte, solanaAMMSize)
+	binary.LittleEndian.PutUint64(amm[solanaAMMStatus:], 6) // SwapOnly
+	amm[solanaAMMCoinDecimals], amm[solanaAMMPCDecimals] = 6, 6
+	binary.LittleEndian.PutUint64(amm[solanaAMMSysDecimals:], 1_000_000)
+	binary.LittleEndian.PutUint64(amm[solanaAMMPnLNumerator:], 12)
+	binary.LittleEndian.PutUint64(amm[solanaAMMPnLDenom:], 100)
+	putKey(amm, solanaAMMCoinVault, testLPVault0)
+	putKey(amm, solanaAMMPCVault, testLPVault1)
+	putKey(amm, solanaAMMCoinMint, testWSOLMint)
+	putKey(amm, solanaAMMPCMint, testUSDCMint)
+	putKey(amm, solanaAMMLPMint, testLPMint)
+	putKey(amm, solanaAMMTargetOrders, target)
+	binary.LittleEndian.PutUint64(amm[solanaAMMLPAmount:], 1000)
+	orders := make([]byte, 2208)
+	binary.LittleEndian.PutUint64(orders[solanaTargetCalcPnLX:], 1_000_000_000)
+	binary.LittleEndian.PutUint64(orders[solanaTargetCalcPnLY:], 1_000_000_000)
+	const pool = "AgFnRLUScRD2E4nWQxW73hdbSN7eKEUb2jHX7tx9YTYc"
+	reader := &fakeSolanaReader{
+		tokens: map[string][]SolanaTokenAccount{solanaTokenProgram: {{Mint: testLPMint, Amount: 100}}},
+		accounts: map[string]*SolanaAccount{
+			testLPMint:   testMintAccount(solanaTokenProgram, solanaRaydiumAMMAuthority, 6),
+			pool:         {Owner: solanaRaydiumAMMProgram, Data: amm},
+			target:       {Owner: solanaRaydiumAMMProgram, Data: orders},
+			testLPVault0: testVault(1_100_000_000),
+			testLPVault1: testVault(1_100_000_000),
+		},
+	}
+	engine, err := NewSolanaEngine(SolanaConfig{Reader: reader, Prices: fakeSolanaPrices{testWSOLMint: 1, testUSDCMint: 1}, Pools: fixedPools{testLPMint: pool}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
+	snapshot := findSolanaSnapshot(response, solanaRaydiumProtocol)
+	if len(response.Errors) != 0 || snapshot == nil {
+		t.Fatalf("errors %+v", response.Errors)
+	}
+	// The product grew from 1e9² to 1.1e9²: 1e8 a side, 12% of it taken as PnL, leaving
+	// 1.088e9; a tenth of that.
+	for _, component := range snapshot.Groups[0].Components {
+		if component.AmountRaw != "108800000" {
+			t.Fatalf("components %+v", snapshot.Groups[0].Components)
+		}
+	}
+	// WithdrawOnly settles nothing.
+	binary.LittleEndian.PutUint64(amm[solanaAMMStatus:], solanaAMMWithdrawOnly)
+	response = engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
+	if got := findSolanaSnapshot(response, solanaRaydiumProtocol).Groups[0].Components[0].AmountRaw; got != "110000000" {
+		t.Fatalf("withdraw-only %s", got)
+	}
+}
