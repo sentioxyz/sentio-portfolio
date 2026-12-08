@@ -41,14 +41,14 @@ func (r *fakeSolanaReader) MultipleAccounts(_ context.Context, addresses []strin
 
 type fakeSolanaPrices map[string]float64
 
-func (p fakeSolanaPrices) SolanaUSDPrices(_ context.Context, mints []string) (map[string]float64, []error) {
+func (p fakeSolanaPrices) SolanaUSDPrices(_ context.Context, mints []string) (map[string]float64, []SolanaPriceFailure) {
 	out := map[string]float64{}
-	var failures []error
+	var failures []SolanaPriceFailure
 	for _, mint := range mints {
 		if price, ok := p[mint]; ok {
 			out[mint] = price
 		} else {
-			failures = append(failures, errors.New("no price for "+mint))
+			failures = append(failures, SolanaPriceFailure{Mint: mint, Message: "no price for " + mint})
 		}
 	}
 	return out, failures
@@ -163,6 +163,32 @@ func TestSolanaEngineKeepsReceiptsOfUnpricedGroupsOut(t *testing.T) {
 	if jito == nil || jito.ValueUSD != nil || jito.Groups[0].ValueUSD != nil || jito.Groups[0].Receipts != nil {
 		t.Fatalf("an unpriced group keeps no value and no receipts: %+v", jito)
 	}
+	if len(response.Errors) != 1 || response.Errors[0].Scope != "pricing" {
+		t.Fatalf("errors %+v", response.Errors)
+	}
+}
+
+type unavailableSolanaPrices struct{}
+
+func (unavailableSolanaPrices) SolanaUSDPrices(_ context.Context, mints []string) (map[string]float64, []SolanaPriceFailure) {
+	return nil, []SolanaPriceFailure{{Message: "price service down", Unavailable: true}}
+}
+
+func TestSolanaEngineReportsPricesItDidNotFetchAsIncomplete(t *testing.T) {
+	reader := &fakeSolanaReader{
+		tokens:   map[string][]SolanaTokenAccount{solanaTokenProgram: {{Mint: testJitoSOLMint, Amount: 1_000}}},
+		accounts: map[string]*SolanaAccount{testJitoSOLPool: testStakePool(testJitoSOLMint, 1, 1)},
+	}
+	response := newTestSolanaEngine(t, reader, unavailableSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
+	scopes := []string{}
+	for _, scanError := range response.Errors {
+		scopes = append(scopes, scanError.Scope)
+	}
+	if strings.Join(scopes, ",") != "pricing,incomplete" {
+		t.Fatalf("errors %+v", response.Errors)
+	}
+	// A missing quote alone is an ordinary pricing error, not an incomplete response.
+	response = newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
 	if len(response.Errors) != 1 || response.Errors[0].Scope != "pricing" {
 		t.Fatalf("errors %+v", response.Errors)
 	}

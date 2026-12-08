@@ -13,8 +13,18 @@ import (
 // SolanaPrices quotes Solana tokens in USD at the present.
 type SolanaPrices interface {
 	// SolanaUSDPrices quotes each mint, the empty mint being SOL itself. A mint absent from the
-	// result is unpriced; the errors say why, and carry no credential.
-	SolanaUSDPrices(ctx context.Context, mints []string) (map[string]float64, []error)
+	// result is unpriced; the failures say why, and carry no credential.
+	SolanaUSDPrices(ctx context.Context, mints []string) (map[string]float64, []SolanaPriceFailure)
+}
+
+// SolanaPriceFailure is why a mint, or every mint when Mint is empty and Message says so, was not
+// priced.
+type SolanaPriceFailure struct {
+	Mint    string
+	Message string
+	// Unavailable marks a failure of the price service itself — an outage or a timeout rather than
+	// an answer such as a missing quote — so asking again later may price the mint.
+	Unavailable bool
 }
 
 // SolanaConfig builds a SolanaEngine.
@@ -189,7 +199,7 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	}
 	var prices map[string]float64
 	if len(mints) > 0 {
-		var failures []error
+		var failures []SolanaPriceFailure
 		prices, failures = e.prices.SolanaUSDPrices(ctx, slices.Sorted(func(yield func(string) bool) {
 			for mint := range mints {
 				if !yield(mint) {
@@ -197,8 +207,15 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 				}
 			}
 		}))
+		unavailable := ctx.Err() != nil
 		for _, failure := range failures {
-			response.Errors = append(response.Errors, ScanError{Scope: "pricing", Message: PublicError(failure)})
+			response.Errors = append(response.Errors, ScanError{Scope: "pricing", Message: PublicError(errors.New(failure.Message))})
+			unavailable = unavailable || failure.Unavailable
+		}
+		if unavailable {
+			// As an EVM scan reports prices it did not finish fetching: the response is incomplete,
+			// and a position left unvalued by it is not one that cannot be quoted.
+			response.Errors = append(response.Errors, ScanError{Scope: "incomplete", Message: "prices not all fetched: the price source did not answer"})
 		}
 	}
 
