@@ -153,8 +153,9 @@ type solanaInput struct {
 }
 
 // solanaMaxReadRounds bounds how many times a protocol may ask for accounts that depend on the
-// accounts it already read: an obligation, then its reserves.
-const solanaMaxReadRounds = 3
+// accounts it already read. The deepest chain is an Orca bundle: the bundle, its positions, their
+// whirlpools, then the whirlpools' mints.
+const solanaMaxReadRounds = 4
 
 // solanaProtocol decodes one protocol from the account's holdings and the accounts it asked for.
 type solanaProtocol struct {

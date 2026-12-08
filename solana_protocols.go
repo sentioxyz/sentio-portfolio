@@ -22,6 +22,7 @@ var solanaProtocols = []SolanaProtocolInfo{
 	{ID: "jupiter-perpetual-exchange", Name: "Jupiter Perpetual Exchange"},
 	{ID: solanaKaminoProtocol, Name: "Kamino Lend"},
 	{ID: solanaJupiterLendProtocol, Name: "Jupiter Lend"},
+	{ID: solanaOrcaProtocol, Name: "Orca DEX"},
 }
 
 var solanaProtocolTable = func() []solanaProtocol {
@@ -34,6 +35,8 @@ var solanaProtocolTable = func() []solanaProtocol {
 			table = append(table, solanaKamino(info))
 		case solanaJupiterLendProtocol:
 			table = append(table, solanaJupiterLend(info))
+		case solanaOrcaProtocol:
+			table = append(table, solanaOrca(info))
 		default:
 			table = append(table, solanaLSTProtocol(info))
 		}
