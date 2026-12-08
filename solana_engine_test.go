@@ -125,8 +125,8 @@ func TestSolanaEngineValuesLSTAndJLP(t *testing.T) {
 		},
 	}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{"": 100}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
-	if len(response.Errors) != 0 {
-		t.Fatalf("errors: %+v", response.Errors)
+	if len(failures(response)) != 0 {
+		t.Fatalf("errors: %+v", failures(response))
 	}
 	if response.Slot != 101 || len(response.SupportedProtocols) != len(solanaProtocols) {
 		t.Fatalf("slot %d, %d protocols", response.Slot, len(response.SupportedProtocols))
@@ -169,8 +169,8 @@ func TestSolanaEngineKeepsReceiptsOfUnpricedGroupsOut(t *testing.T) {
 	if jito == nil || jito.ValueUSD != nil || jito.Groups[0].ValueUSD != nil || jito.Groups[0].Receipts != nil {
 		t.Fatalf("an unpriced group keeps no value and no receipts: %+v", jito)
 	}
-	if len(response.Errors) != 1 || response.Errors[0].Scope != "pricing" {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].Scope != "pricing" {
+		t.Fatalf("errors %+v", failures(response))
 	}
 }
 
@@ -187,16 +187,16 @@ func TestSolanaEngineReportsPricesItDidNotFetchAsIncomplete(t *testing.T) {
 	}
 	response := newTestSolanaEngine(t, reader, unavailableSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
 	scopes := []string{}
-	for _, scanError := range response.Errors {
+	for _, scanError := range failures(response) {
 		scopes = append(scopes, scanError.Scope)
 	}
 	if strings.Join(scopes, ",") != "pricing,incomplete" {
-		t.Fatalf("errors %+v", response.Errors)
+		t.Fatalf("errors %+v", failures(response))
 	}
 	// A missing quote alone is an ordinary pricing error, not an incomplete response.
 	response = newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
-	if len(response.Errors) != 1 || response.Errors[0].Scope != "pricing" {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].Scope != "pricing" {
+		t.Fatalf("errors %+v", failures(response))
 	}
 }
 
@@ -215,8 +215,8 @@ func TestSolanaEngineFailsOnlyTheProtocolWhoseAccountIsWrong(t *testing.T) {
 		},
 	}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{"": 1}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
-	if len(response.Errors) != 1 || response.Errors[0].ProtocolID != "jito-liquid-staking" || response.Errors[0].Scope != "protocol" {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].ProtocolID != "jito-liquid-staking" || failures(response)[0].Scope != "protocol" {
+		t.Fatalf("errors %+v", failures(response))
 	}
 	if findSolanaSnapshot(response, "jito-liquid-staking") != nil || findSolanaSnapshot(response, solanaJLPProtocol) == nil {
 		t.Fatal("JLP is read even though JitoSOL failed")
@@ -227,10 +227,10 @@ func TestSolanaEngineReportsEveryProtocolWhenTheScanFails(t *testing.T) {
 	reader := &fakeSolanaReader{err: errors.New("dial https://rpc.example/key-123: refused")}
 	options := SolanaScanOptions{ProtocolIDs: map[string]struct{}{"jito-liquid-staking": {}, solanaJLPProtocol: {}}}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, options)
-	if len(response.SupportedProtocols) != 2 || len(response.Errors) != 2 {
-		t.Fatalf("protocols %+v, errors %+v", response.SupportedProtocols, response.Errors)
+	if len(response.SupportedProtocols) != 2 || len(failures(response)) != 2 {
+		t.Fatalf("protocols %+v, errors %+v", response.SupportedProtocols, failures(response))
 	}
-	for _, scanError := range response.Errors {
+	for _, scanError := range failures(response) {
 		if strings.Contains(scanError.Message, "key-123") {
 			t.Fatalf("an endpoint leaked: %s", scanError.Message)
 		}
@@ -241,8 +241,8 @@ func TestSolanaEngineReadsOnlyObligationsForAnEmptyWallet(t *testing.T) {
 	reader := &fakeSolanaReader{}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
 	// Only Kamino's obligation addresses are read: they are derived from the owner, not its holdings.
-	if len(response.Errors) != 0 || len(response.Snapshots) != 0 || len(reader.reads) != 1 || len(reader.reads[0]) != len(solanaKaminoMarkets) {
-		t.Fatalf("errors %+v, snapshots %+v, reads %v", response.Errors, response.Snapshots, reader.reads)
+	if len(failures(response)) != 0 || len(response.Snapshots) != 0 || len(reader.reads) != 1 || len(reader.reads[0]) != len(solanaKaminoMarkets) {
+		t.Fatalf("errors %+v, snapshots %+v, reads %v", failures(response), response.Snapshots, reader.reads)
 	}
 }
 
@@ -291,5 +291,40 @@ func TestSolanaFindProgramAddress(t *testing.T) {
 	}
 	if key, _ := solanaDecodeKey(testSolanaOwner); !solanaOnCurve(key) {
 		t.Fatal("a wallet is on the curve")
+	}
+}
+
+// failures is what a scan reports besides its coverage notes, which every scan of Kamino Lend and
+// Jupiter Lend carries.
+func failures(response *SolanaResponse) []ScanError {
+	var out []ScanError
+	for _, err := range response.Errors {
+		if err.Scope != "coverage" {
+			out = append(out, err)
+		}
+	}
+	return out
+}
+
+func TestSolanaEngineStatesWhatKaminoAndJupiterLendLeaveOut(t *testing.T) {
+	// An account whose only positions are ones the engine does not read gets no snapshot, and the
+	// notes say what was not read.
+	reader := &fakeSolanaReader{tokens: map[string][]SolanaTokenAccount{}, accounts: map[string]*SolanaAccount{}}
+	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
+	notes := map[string]string{}
+	for _, err := range response.Errors {
+		if err.Scope != "coverage" {
+			t.Fatalf("errors %+v", response.Errors)
+		}
+		notes[err.ProtocolID] = err.Message
+	}
+	if len(response.Snapshots) != 0 || !strings.Contains(notes[solanaKaminoProtocol], "multiply and leverage obligations are not read") ||
+		!strings.Contains(notes[solanaJupiterLendProtocol], "borrow vault positions are not read") || len(notes) != 2 {
+		t.Fatalf("notes %v, snapshots %+v", notes, response.Snapshots)
+	}
+	// Only the protocols asked for carry one.
+	response = newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaJLPProtocol: {}}})
+	if len(response.Errors) != 0 {
+		t.Fatalf("errors %+v", response.Errors)
 	}
 }

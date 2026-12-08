@@ -40,10 +40,15 @@ type SolanaConfig struct {
 }
 
 // SolanaPoolResolver finds the Raydium pool (AMM v4 or CPMM) of each LP mint. A mint it does not
-// know is absent from the result. The engine checks every answer against the pool account before
-// using it, so a resolver need only find addresses.
+// know is absent from the result; with an error, the result still holds what was found. The engine
+// checks every answer against the pool account before using it, so a resolver need only find
+// addresses.
 type SolanaPoolResolver interface {
 	RaydiumPools(ctx context.Context, lpMints []string) (map[string]string, error)
+	// RaydiumPoolsChecked reports, after a scan, the (LP mint → pool) pairs the chain confirmed and
+	// those it refused (the pool is not that program's pool of that mint), so a resolver caches only
+	// confirmed pairs and looks a refused one up elsewhere. Pairs left unread are in neither.
+	RaydiumPoolsChecked(confirmed, rejected map[string]string)
 }
 
 // SolanaEngine reads a Solana account's DeFi positions at the chain head. It reads the account's
@@ -147,11 +152,14 @@ type SolanaResponse struct {
 	CompletedAt time.Time
 }
 
-// solanaPosition is what a decoder made of one protocol: unpriced groups, or why it failed.
+// solanaPosition is what a decoder made of one protocol: the unpriced groups it read, and why the
+// rest could not be. Both may be set: a position that fails costs only itself.
 type solanaPosition struct {
 	groups []SolanaGroup
 	err    error
 }
+
+func (p *solanaPosition) fail(err error) { p.err = errors.Join(p.err, err) }
 
 // solanaInput is what a protocol reads from: the owner, its holdings by mint, the accounts read so
 // far, and the slot and time they were read at.
@@ -193,6 +201,12 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	failAll := func(protocols []solanaProtocol, message string) {
 		for _, protocol := range protocols {
 			response.Errors = append(response.Errors, ScanError{Scope: "protocol", ProtocolID: protocol.info.ID, ProtocolName: protocol.info.Name, Message: message})
+		}
+	}
+
+	for _, protocol := range selected {
+		if note := solanaCoverage(protocol.info.ID); note != "" {
+			response.Errors = append(response.Errors, ScanError{Scope: "coverage", ProtocolID: protocol.info.ID, ProtocolName: protocol.info.Name, Message: note})
 		}
 	}
 
@@ -280,8 +294,8 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	for i, protocol := range selected {
 		position := positions[i]
 		if position.err != nil {
+			// With groups, the protocol was read in part: the error names what is missing.
 			failAll([]solanaProtocol{protocol}, PublicError(position.err))
-			continue
 		}
 		if len(position.groups) == 0 {
 			continue
@@ -409,4 +423,17 @@ func solanaValue(owner string, slot uint64, info SolanaProtocolInfo, groups []So
 		snapshot.ValueUSD = &total
 	}
 	return snapshot, summary
+}
+
+// solanaCoverage states what a protocol's reads leave out. The engine cannot tell whether an
+// account holds such a position (that would need a program scan), so the note goes with every
+// scan of the protocol: it qualifies the groups read and stops nothing.
+func solanaCoverage(protocolID string) string {
+	switch protocolID {
+	case solanaKaminoProtocol:
+		return fmt.Sprintf("plain obligations in the %d listed markets only; multiply and leverage obligations are not read", len(solanaKaminoMarkets))
+	case solanaJupiterLendProtocol:
+		return fmt.Sprintf("Earn positions in the %d listed jlTokens only; borrow vault positions are not read", len(solanaJupiterLendTokens))
+	}
+	return ""
 }

@@ -3,6 +3,8 @@ package portfolio
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +18,22 @@ const (
 type fixedPools map[string]string
 
 func (p fixedPools) RaydiumPools(context.Context, []string) (map[string]string, error) { return p, nil }
+func (fixedPools) RaydiumPoolsChecked(map[string]string, map[string]string)            {}
+
+// checkedPools answers with pools and err, and records what the engine made of each pair.
+type checkedPools struct {
+	pools               map[string]string
+	err                 error
+	confirmed, rejected map[string]string
+}
+
+func (p *checkedPools) RaydiumPools(context.Context, []string) (map[string]string, error) {
+	return p.pools, p.err
+}
+
+func (p *checkedPools) RaydiumPoolsChecked(confirmed, rejected map[string]string) {
+	p.confirmed, p.rejected = confirmed, rejected
+}
 
 func testMintAccount(program, authority string, decimals byte) *SolanaAccount {
 	data := make([]byte, solanaMintSize)
@@ -58,8 +76,8 @@ func TestSolanaRaydiumCPMMRedeemsNetOfFees(t *testing.T) {
 	}
 	response := engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}, solanaPumpSwapProtocol: {}}})
 	snapshot := findSolanaSnapshot(response, solanaRaydiumProtocol)
-	if len(response.Errors) != 0 || snapshot == nil {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 0 || snapshot == nil {
+		t.Fatalf("errors %+v", failures(response))
 	}
 	group := snapshot.Groups[0]
 	// A tenth of the supply: 100 of 1000 SOL-side and 200 of 2000 USDC-side.
@@ -70,13 +88,13 @@ func TestSolanaRaydiumCPMMRedeemsNetOfFees(t *testing.T) {
 	// A resolver that names another pool is not believed.
 	engine, _ = NewSolanaEngine(SolanaConfig{Reader: reader, Prices: fakeSolanaPrices{}, Pools: fixedPools{testLPMint: testLPVault0}})
 	response = engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
-	if len(response.Errors) != 1 || response.Errors[0].ProtocolID != solanaRaydiumProtocol {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].ProtocolID != solanaRaydiumProtocol {
+		t.Fatalf("errors %+v", failures(response))
 	}
 	// Without a resolver, a Raydium LP is reported unread.
 	response = newTestSolanaEngine(t, reader, fakeSolanaPrices{}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
-	if len(response.Errors) != 1 || response.Errors[0].ProtocolID != solanaRaydiumProtocol {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].ProtocolID != solanaRaydiumProtocol {
+		t.Fatalf("errors %+v", failures(response))
 	}
 }
 
@@ -105,8 +123,8 @@ func TestSolanaPumpSwapFindsThePoolByMintAuthority(t *testing.T) {
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{testWSOLMint: 1, testUSDCMint: 1}).
 		Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaPumpSwapProtocol: {}, solanaRaydiumProtocol: {}}})
 	snapshot := findSolanaSnapshot(response, solanaPumpSwapProtocol)
-	if len(response.Errors) != 0 || snapshot == nil {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 0 || snapshot == nil {
+		t.Fatalf("errors %+v", failures(response))
 	}
 	components := snapshot.Groups[0].Components
 	if components[0].AmountRaw != "200" || components[0].Token.Decimals != 6 || components[1].AmountRaw != "100" || components[1].Token.Decimals != 9 {
@@ -149,8 +167,8 @@ func TestSolanaRaydiumAMMSettlesPnLBeforeRedeeming(t *testing.T) {
 	}
 	response := engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
 	snapshot := findSolanaSnapshot(response, solanaRaydiumProtocol)
-	if len(response.Errors) != 0 || snapshot == nil {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 0 || snapshot == nil {
+		t.Fatalf("errors %+v", failures(response))
 	}
 	// The product grew from 1e9² to 1.1e9²: 1e8 a side, 12% of it taken as PnL, leaving
 	// 1.088e9; a tenth of that.
@@ -164,5 +182,52 @@ func TestSolanaRaydiumAMMSettlesPnLBeforeRedeeming(t *testing.T) {
 	response = engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
 	if got := findSolanaSnapshot(response, solanaRaydiumProtocol).Groups[0].Components[0].AmountRaw; got != "110000000" {
 		t.Fatalf("withdraw-only %s", got)
+	}
+}
+
+func TestSolanaRaydiumKeepsResolvedPoolsBesideALookupFailure(t *testing.T) {
+	const missingMint = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+	pool := make([]byte, solanaCPMMSize)
+	copy(pool, solanaCPMMTag)
+	putKey(pool, solanaCPMMVault0, testLPVault0)
+	putKey(pool, solanaCPMMVault1, testLPVault1)
+	putKey(pool, solanaCPMMLPMint, testLPMint)
+	putKey(pool, solanaCPMMMint0, testWSOLMint)
+	putKey(pool, solanaCPMMMint1, testUSDCMint)
+	pool[solanaCPMMMint0Dec], pool[solanaCPMMMint1Dec] = 9, 6
+	binary.LittleEndian.PutUint64(pool[solanaCPMMLPSupply:], 1000)
+	reader := &fakeSolanaReader{
+		tokens: map[string][]SolanaTokenAccount{solanaTokenProgram: {{Mint: testLPMint, Amount: 100}, {Mint: missingMint, Amount: 7}}},
+		accounts: map[string]*SolanaAccount{
+			testLPMint:   testMintAccount(solanaTokenProgram, solanaRaydiumCPMMAuthority, 9),
+			missingMint:  testMintAccount(solanaTokenProgram, solanaRaydiumCPMMAuthority, 9),
+			testLPPool:   {Owner: solanaRaydiumCPMMProgram, Data: pool},
+			testLPVault0: testVault(1000),
+			testLPVault1: testVault(2000),
+		},
+	}
+	resolver := &checkedPools{pools: map[string]string{testLPMint: testLPPool}, err: errors.New("Raydium API: HTTP 503")}
+	engine, err := NewSolanaEngine(SolanaConfig{Reader: reader, Prices: fakeSolanaPrices{testWSOLMint: 1, testUSDCMint: 1}, Pools: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
+	snapshot := findSolanaSnapshot(response, solanaRaydiumProtocol)
+	if snapshot == nil || len(snapshot.Groups) != 1 || snapshot.Groups[0].Receipts[0].Mint != testLPMint {
+		t.Fatalf("the resolved LP must be read: %+v", response.Snapshots)
+	}
+	if len(failures(response)) != 1 || failures(response)[0].Scope != "protocol" || !strings.Contains(failures(response)[0].Message, missingMint) {
+		t.Fatalf("the unresolved LP must be reported: %+v", failures(response))
+	}
+	if resolver.confirmed[testLPMint] != testLPPool || len(resolver.rejected) != 0 {
+		t.Fatalf("checked %v %v", resolver.confirmed, resolver.rejected)
+	}
+
+	// A pair the chain refuses goes back as rejected, not confirmed.
+	resolver = &checkedPools{pools: map[string]string{testLPMint: testLPVault0}}
+	engine, _ = NewSolanaEngine(SolanaConfig{Reader: reader, Prices: fakeSolanaPrices{}, Pools: resolver})
+	engine.Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaRaydiumProtocol: {}}})
+	if resolver.rejected[testLPMint] != testLPVault0 || len(resolver.confirmed) != 0 {
+		t.Fatalf("checked %v %v", resolver.confirmed, resolver.rejected)
 	}
 }

@@ -281,12 +281,14 @@ func solanaKamino(info SolanaProtocolInfo) solanaProtocol {
 		market            solanaKaminoMarket
 		deposits, borrows []solanaKaminoEntry
 	}
-	obligations := func(in solanaInput) (map[string]obligationRead, map[string]solanaKaminoMarket, error) {
-		addresses, err := solanaKaminoObligations(in.owner)
+	// obligations returns the obligations read, every address asked for, and why some could not be
+	// parsed (they are left out, the others kept); err is a failure to derive the addresses at all.
+	obligations := func(in solanaInput) (read map[string]obligationRead, addresses map[string]solanaKaminoMarket, skipped, err error) {
+		addresses, err = solanaKaminoObligations(in.owner)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		read := map[string]obligationRead{}
+		read = map[string]obligationRead{}
 		for address, market := range addresses {
 			account, ok := in.accounts[address]
 			if !ok || account == nil {
@@ -294,16 +296,17 @@ func solanaKamino(info SolanaProtocolInfo) solanaProtocol {
 			}
 			deposits, borrows, err := solanaKaminoParseObligation(account, in.owner, market.Market)
 			if err != nil {
-				return nil, nil, fmt.Errorf("obligation %s: %w", address, err)
+				skipped = errors.Join(skipped, fmt.Errorf("obligation %s: %w", address, err))
+				continue
 			}
 			read[address] = obligationRead{market: market, deposits: deposits, borrows: borrows}
 		}
-		return read, addresses, nil
+		return read, addresses, skipped, nil
 	}
 	return solanaProtocol{
 		info: info,
 		accounts: func(in solanaInput) []string {
-			read, addresses, err := obligations(in)
+			read, addresses, _, err := obligations(in)
 			if err != nil {
 				return nil
 			}
@@ -319,12 +322,14 @@ func solanaKamino(info SolanaProtocolInfo) solanaProtocol {
 			return out
 		},
 		decode: func(in solanaInput) solanaPosition {
-			read, _, err := obligations(in)
+			read, _, skipped, err := obligations(in)
 			if err != nil {
 				return solanaPosition{err: err}
 			}
-			var position solanaPosition
-			for address, obligation := range read {
+			position := solanaPosition{err: skipped}
+			// An obligation that fails is reported whole, never valued with a side missing; the
+			// others are still read.
+			value := func(address string, obligation obligationRead) (SolanaGroup, error) {
 				group := SolanaGroup{
 					ID:       "kamino:" + address,
 					Label:    obligation.market.Name,
@@ -349,10 +354,10 @@ func solanaKamino(info SolanaProtocolInfo) solanaProtocol {
 				for _, deposit := range obligation.deposits {
 					r, err := reserve(deposit.reserve)
 					if err != nil {
-						return solanaPosition{err: err}
+						return SolanaGroup{}, err
 					}
 					if r.collateralSupply.Sign() == 0 {
-						return solanaPosition{err: fmt.Errorf("reserve %s has no collateral supply", deposit.reserve)}
+						return SolanaGroup{}, fmt.Errorf("reserve %s has no collateral supply", deposit.reserve)
 					}
 					amount := new(big.Float).SetInt(deposit.amount)
 					amount.Mul(amount, r.supply).Quo(amount, r.collateralSupply)
@@ -361,7 +366,7 @@ func solanaKamino(info SolanaProtocolInfo) solanaProtocol {
 				for _, borrow := range obligation.borrows {
 					r, err := reserve(borrow.reserve)
 					if err != nil {
-						return solanaPosition{err: err}
+						return SolanaGroup{}, err
 					}
 					// The scaled debt has 60 fractional bits; the rates are in the same scale, so
 					// their ratio carries none.
@@ -369,6 +374,14 @@ func solanaKamino(info SolanaProtocolInfo) solanaProtocol {
 					amount.Mul(amount, r.cumulative).Quo(amount, new(big.Float).SetInt(borrow.cumulative))
 					amount.Quo(amount, new(big.Float).SetInt(new(big.Int).Lsh(big.NewInt(1), solanaKaminoScaleBits)))
 					group.Components = append(group.Components, SolanaComponent{Kind: "debt", Token: r.token, AmountRaw: solanaCeil(amount)})
+				}
+				return group, nil
+			}
+			for address, obligation := range read {
+				group, err := value(address, obligation)
+				if err != nil {
+					position.fail(fmt.Errorf("obligation %s: %w", address, err))
+					continue
 				}
 				if len(group.Components) > 0 {
 					position.groups = append(position.groups, group)

@@ -84,7 +84,8 @@ func solanaJupiterLend(info SolanaProtocolInfo) solanaProtocol {
 			for _, token := range held(in.holdings) {
 				price, err := solanaJupiterExchangePrice(token, in.accounts[token.Lending])
 				if err != nil {
-					return solanaPosition{err: fmt.Errorf("%s lending account: %w", token.Symbol, err)}
+					position.fail(fmt.Errorf("%s lending account: %w", token.Symbol, err))
+					continue
 				}
 				shares := in.holdings[token.JLMint]
 				amount := new(big.Int).Mul(shares, price)

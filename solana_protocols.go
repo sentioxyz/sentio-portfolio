@@ -117,7 +117,8 @@ func solanaLSTProtocol(info SolanaProtocolInfo) solanaProtocol {
 			for _, lst := range held(in.holdings) {
 				lamports, err := solanaRedeem(lst, in.holdings[lst.Mint], in.accounts[lst.Pool])
 				if err != nil {
-					return solanaPosition{err: fmt.Errorf("%s stake pool: %w", lst.Symbol, err)}
+					position.fail(fmt.Errorf("%s stake pool: %w", lst.Symbol, err))
+					continue
 				}
 				amount := in.holdings[lst.Mint].String()
 				position.groups = append(position.groups, SolanaGroup{

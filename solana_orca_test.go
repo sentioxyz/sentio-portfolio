@@ -62,8 +62,8 @@ func TestSolanaOrcaValuesAPositionAndABundle(t *testing.T) {
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{testWSOLMint: 1, testUSDCMint: 1}).
 		Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaOrcaProtocol: {}}})
 	snapshot := findSolanaSnapshot(response, solanaOrcaProtocol)
-	if len(response.Errors) != 0 || snapshot == nil || len(snapshot.Groups) != 2 {
-		t.Fatalf("errors %+v, snapshot %+v", response.Errors, snapshot)
+	if len(failures(response)) != 0 || snapshot == nil || len(snapshot.Groups) != 2 {
+		t.Fatalf("errors %+v, snapshot %+v", failures(response), snapshot)
 	}
 	amounts := map[string][2]float64{}
 	for _, group := range snapshot.Groups {
@@ -95,7 +95,7 @@ func TestSolanaOrcaRefusesTooManyCandidates(t *testing.T) {
 	reader := &fakeSolanaReader{tokens: map[string][]SolanaTokenAccount{solanaTokenProgram: accounts}}
 	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{}).
 		Scan(context.Background(), testSolanaOwner, SolanaScanOptions{ProtocolIDs: map[string]struct{}{solanaOrcaProtocol: {}}})
-	if len(response.Errors) != 1 || response.Errors[0].ProtocolID != solanaOrcaProtocol {
-		t.Fatalf("errors %+v", response.Errors)
+	if len(failures(response)) != 1 || failures(response)[0].ProtocolID != solanaOrcaProtocol {
+		t.Fatalf("errors %+v", failures(response))
 	}
 }

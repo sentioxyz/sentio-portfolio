@@ -50,6 +50,8 @@ func TestSolanaLiveScan(t *testing.T) {
 // raydiumAPIPools resolves LP mints through Raydium's public API, as a host would.
 type raydiumAPIPools struct{}
 
+func (raydiumAPIPools) RaydiumPoolsChecked(map[string]string, map[string]string) {}
+
 func (raydiumAPIPools) RaydiumPools(ctx context.Context, lpMints []string) (map[string]string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api-v3.raydium.io/pools/info/lps?lps="+url.QueryEscape(strings.Join(lpMints, ",")), nil)
 	if err != nil {
