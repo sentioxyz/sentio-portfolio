@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,8 @@ type fakeSolanaReader struct {
 	accounts map[string]*SolanaAccount
 	err      error
 	reads    [][]string
+	// failAccounts fails a MultipleAccounts read that includes this address.
+	failAccounts string
 }
 
 func (r *fakeSolanaReader) TokenAccountsByOwner(_ context.Context, _ string, program string) ([]SolanaTokenAccount, uint64, error) {
@@ -32,6 +35,9 @@ func (r *fakeSolanaReader) TokenAccountsByOwner(_ context.Context, _ string, pro
 
 func (r *fakeSolanaReader) MultipleAccounts(_ context.Context, addresses []string) ([]*SolanaAccount, uint64, error) {
 	r.reads = append(r.reads, addresses)
+	if r.failAccounts != "" && slices.Contains(addresses, r.failAccounts) {
+		return nil, 0, errors.New("read timed out")
+	}
 	out := make([]*SolanaAccount, len(addresses))
 	for i, address := range addresses {
 		out[i] = r.accounts[address]

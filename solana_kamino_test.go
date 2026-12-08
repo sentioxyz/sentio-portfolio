@@ -175,3 +175,29 @@ func TestSolanaJupiterLendValuesJLTokens(t *testing.T) {
 		t.Fatalf("errors %+v", response.Errors)
 	}
 }
+
+func TestSolanaReserveReadFailureCostsOnlyKamino(t *testing.T) {
+	obligations, _ := solanaKaminoObligations(testSolanaOwner)
+	var address string
+	for candidate, market := range obligations {
+		if market.Market == testKaminoMarket {
+			address = candidate
+		}
+	}
+	reader := &fakeSolanaReader{
+		tokens: map[string][]SolanaTokenAccount{solanaTokenProgram: {{Mint: testJitoSOLMint, Amount: 1_000}}},
+		accounts: map[string]*SolanaAccount{
+			testJitoSOLPool: testStakePool(testJitoSOLMint, 1, 1),
+			address:         testKaminoObligation(testSolanaOwner, 100, 50),
+		},
+		// The second round, the obligation's reserves, fails.
+		failAccounts: testKaminoSOLReserve,
+	}
+	response := newTestSolanaEngine(t, reader, fakeSolanaPrices{"": 1}).Scan(context.Background(), testSolanaOwner, SolanaScanOptions{})
+	if len(response.Errors) != 1 || response.Errors[0].ProtocolID != solanaKaminoProtocol {
+		t.Fatalf("errors %+v", response.Errors)
+	}
+	if findSolanaSnapshot(response, "jito-liquid-staking") == nil {
+		t.Fatal("JitoSOL, read in the first round, is still valued")
+	}
+}

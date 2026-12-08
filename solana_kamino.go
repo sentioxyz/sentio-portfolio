@@ -162,8 +162,12 @@ func solanaLittleInt(le []byte) *big.Int {
 	return new(big.Int).SetBytes(be)
 }
 
-// solanaKaminoReserve is a reserve as a refresh at the read would leave it: interest accrued from
-// its last update, as klend's refresh_reserve accrues it.
+// solanaKaminoReserve is a reserve with interest accrued from its last update to the read, as
+// klend's refresh_reserve accrues it. ponytail: refresh_reserve then also distributes the
+// reserve's reward budget into its available liquidity (distribute_rewards), which is not modelled,
+// so on a reserve with funded rewards a deposit is valued below a refresh at the read by at most the
+// rewards due since its last update. Model it from rewards_amount_available,
+// rewards_amount_per_accrual_unit and the market's reserve_rewards_max_apr_bps if that matters.
 type solanaKaminoReserve struct {
 	token SolanaToken
 	// supply is the liquidity the reserve's collateral redeems for, and collateralSupply the

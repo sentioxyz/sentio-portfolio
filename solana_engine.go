@@ -3,6 +3,7 @@ package portfolio
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
 	"slices"
@@ -189,12 +190,20 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	response.Slot = slot
 
 	in := solanaInput{owner: owner, holdings: holdings, accounts: map[string]*SolanaAccount{}, slot: slot, now: e.now()}
+	// A read that fails costs only the protocols that asked for it: they are reported unread and
+	// ask for nothing more, while the others go on to be decoded.
+	readFailed := make([]error, len(selected))
 	for range solanaMaxReadRounds {
 		wanted := map[string]bool{}
-		for _, protocol := range selected {
+		askedBy := map[string][]int{}
+		for i, protocol := range selected {
+			if readFailed[i] != nil {
+				continue
+			}
 			for _, address := range protocol.accounts(in) {
 				if _, read := in.accounts[address]; !read {
 					wanted[address] = true
+					askedBy[address] = append(askedBy[address], i)
 				}
 			}
 		}
@@ -203,8 +212,12 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 		}
 		accounts, slot, err := e.accounts(ctx, wanted)
 		if err != nil {
-			failAll(selected, "failed to read protocol accounts: "+PublicError(err))
-			return response
+			for address := range wanted {
+				for _, i := range askedBy[address] {
+					readFailed[i] = err
+				}
+			}
+			continue
 		}
 		maps.Copy(in.accounts, accounts)
 		in.slot = max(in.slot, slot)
@@ -214,6 +227,10 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	positions := make([]solanaPosition, len(selected))
 	mints := map[string]bool{}
 	for i, protocol := range selected {
+		if readFailed[i] != nil {
+			positions[i] = solanaPosition{err: fmt.Errorf("failed to read protocol accounts: %w", readFailed[i])}
+			continue
+		}
 		positions[i] = protocol.decode(in)
 		for _, group := range positions[i].groups {
 			for _, component := range group.Components {
