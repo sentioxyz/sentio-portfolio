@@ -68,6 +68,7 @@ go_library(
         "sky.go",
         "solana_engine.go",
         "solana_jupiter_lend.go",
+        "solana_jupiter_vaults.go",
         "solana_kamino.go",
         "solana_lp.go",
         "solana_orca.go",
@@ -200,6 +201,7 @@ go_test(
         "sentio_transport_live_test.go",
         "sky_test.go",
         "solana_engine_test.go",
+        "solana_jupiter_vaults_test.go",
         "solana_kamino_test.go",
         "solana_lp_test.go",
         "solana_orca_test.go",
@@ -234,6 +236,7 @@ go_test(
         "yearn_v3_test.go",
     ],
     embed = [":portfolio"],
+    embedsrcs = ["solana-jupiter-vaults-fixture.json"],
     pure = "on",
     deps = [
         "@com_github_ethereum_go_ethereum//accounts/abi",

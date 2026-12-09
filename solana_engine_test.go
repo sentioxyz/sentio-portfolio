@@ -319,7 +319,7 @@ func TestSolanaEngineStatesWhatKaminoAndJupiterLendLeaveOut(t *testing.T) {
 		notes[err.ProtocolID] = err.Message
 	}
 	if len(response.Snapshots) != 0 || !strings.Contains(notes[solanaKaminoProtocol], "multiply and leverage obligations are not read") ||
-		!strings.Contains(notes[solanaJupiterLendProtocol], "borrow vault positions are not read") || len(notes) != 2 {
+		!strings.Contains(notes[solanaJupiterLendProtocol], "smart vault positions are not read") || len(notes) != 2 {
 		t.Fatalf("notes %v, snapshots %+v", notes, response.Snapshots)
 	}
 	// Only the protocols asked for carry one.

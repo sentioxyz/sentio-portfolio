@@ -62,13 +62,15 @@ type SolanaEngine struct {
 	prices SolanaPrices
 	pools  SolanaPoolResolver
 	now    func() time.Time
+	// jupiterVaults indexes Jupiter Lend's position mints across scans.
+	jupiterVaults *solanaJupiterVaultIndex
 }
 
 func NewSolanaEngine(config SolanaConfig) (*SolanaEngine, error) {
 	if config.Reader == nil || config.Prices == nil {
 		return nil, errors.New("a Solana engine needs a reader and prices")
 	}
-	e := &SolanaEngine{reader: config.Reader, prices: config.Prices, pools: config.Pools, now: config.Now}
+	e := &SolanaEngine{reader: config.Reader, prices: config.Prices, pools: config.Pools, now: config.Now, jupiterVaults: newSolanaJupiterVaultIndex()}
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -157,6 +159,8 @@ type SolanaResponse struct {
 type solanaPosition struct {
 	groups []SolanaGroup
 	err    error
+	// notes are coverage notes about this account's positions, such as ones of a kind not read.
+	notes []string
 }
 
 func (p *solanaPosition) fail(err error) { p.err = errors.Join(p.err, err) }
@@ -171,6 +175,8 @@ type solanaInput struct {
 	now      time.Time
 	// raydium resolves Raydium LP mints to pools, once per scan.
 	raydium *solanaRaydiumLookup
+	// jupiterVaults reads Jupiter Lend borrow positions, which take rounds of their own.
+	jupiterVaults *solanaJupiterVaultReader
 }
 
 // solanaMaxReadRounds bounds how many times a protocol may ask for accounts that depend on the
@@ -218,7 +224,8 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 	response.Slot = slot
 
 	in := solanaInput{owner: owner, holdings: holdings, accounts: map[string]*SolanaAccount{}, slot: slot, now: e.now(),
-		raydium: &solanaRaydiumLookup{ctx: ctx, resolver: e.pools}}
+		raydium:       &solanaRaydiumLookup{ctx: ctx, resolver: e.pools},
+		jupiterVaults: &solanaJupiterVaultReader{ctx: ctx, reader: e.reader, index: e.jupiterVaults, now: e.now()}}
 	// A read that fails costs only the protocols that asked for it: they are reported unread and
 	// ask for nothing more, while the others go on to be decoded.
 	readFailed := make([]error, len(selected))
@@ -293,6 +300,9 @@ func (e *SolanaEngine) Scan(ctx context.Context, owner string, options SolanaSca
 
 	for i, protocol := range selected {
 		position := positions[i]
+		for _, note := range position.notes {
+			response.Errors = append(response.Errors, ScanError{Scope: "coverage", ProtocolID: protocol.info.ID, ProtocolName: protocol.info.Name, Message: note})
+		}
 		if position.err != nil {
 			// With groups, the protocol was read in part: the error names what is missing.
 			failAll([]solanaProtocol{protocol}, PublicError(position.err))
@@ -433,7 +443,7 @@ func solanaCoverage(protocolID string) string {
 	case solanaKaminoProtocol:
 		return fmt.Sprintf("plain obligations in the %d listed markets only; multiply and leverage obligations are not read", len(solanaKaminoMarkets))
 	case solanaJupiterLendProtocol:
-		return fmt.Sprintf("Earn positions in the %d listed jlTokens only; borrow vault positions are not read", len(solanaJupiterLendTokens))
+		return fmt.Sprintf("Earn positions in the %d listed jlTokens and plain (T1) borrow vaults of the main market only; smart vault positions are not read", len(solanaJupiterLendTokens))
 	}
 	return ""
 }

@@ -53,8 +53,8 @@ var solanaJupiterLendTokens = func() map[string]solanaJupiterLendToken {
 	return byMint
 }()
 
-// solanaJupiterLend values each jlToken held at its Lending account's token exchange price. Borrow
-// vaults (position NFTs) are not read.
+// solanaJupiterLend values each jlToken held at its Lending account's token exchange price, and
+// the borrow vault positions held (solana_jupiter_vaults.go).
 //
 // ponytail: the stored price is the one of the jlToken's last Earn instruction, so it trails by
 // the interest since then — minutes on an active jlToken, a fraction of a basis point a day at
@@ -81,6 +81,9 @@ func solanaJupiterLend(info SolanaProtocolInfo) solanaProtocol {
 		},
 		decode: func(in solanaInput) solanaPosition {
 			var position solanaPosition
+			if in.jupiterVaults != nil {
+				position = in.jupiterVaults.read(in.holdings)
+			}
 			for _, token := range held(in.holdings) {
 				price, err := solanaJupiterExchangePrice(token, in.accounts[token.Lending])
 				if err != nil {
