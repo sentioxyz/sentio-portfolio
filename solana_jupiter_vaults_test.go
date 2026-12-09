@@ -165,8 +165,8 @@ func TestJupiterVaultIndexBuildsExtendsAndNotesSmartVaults(t *testing.T) {
 	put(2, 2, 2) // a smart vault, position 1
 	index := newSolanaJupiterVaultIndex()
 	start := time.Unix(1_800_000_000, 0)
-	if err := index.ready(context.Background(), reader, start); err != nil {
-		t.Fatal(err)
+	if usable, err := index.ready(context.Background(), reader, start); !usable || err != nil {
+		t.Fatal(usable, err)
 	}
 	if len(index.vaults) != 2 || len(index.mints) != 3 || index.mints[jupiterPositionPDA("position_mint", 1, 2)] != (jupiterVaultID{1, 2}) {
 		t.Fatalf("vaults %d, mints %v", len(index.vaults), index.mints)
@@ -241,4 +241,48 @@ func TestJupiterVaultBranchWalk(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "merges") {
 		t.Fatalf("err %v", err)
 	}
+}
+
+func waitJupiterVaultRefresh(index *solanaJupiterVaultIndex) {
+	index.mu.Lock()
+	running := index.running
+	index.mu.Unlock()
+	if running != nil {
+		<-running
+	}
+}
+
+func TestJupiterVaultIndexReportsAFailedOrOldRefresh(t *testing.T) {
+	reader := &fakeSolanaReader{accounts: map[string]*SolanaAccount{}, tokens: map[string][]SolanaTokenAccount{}}
+	state, config := testJupiterVaultAccounts(1, 0, testWSOLMint, testUSDCMint, 3)
+	reader.accounts[jupiterVaultPDA("vault_state", 1)], reader.accounts[jupiterVaultPDA("vault_config", 1)] = state, config
+	index := newSolanaJupiterVaultIndex()
+	start := time.Unix(1_800_000_000, 0)
+	ctx := context.Background()
+	if usable, err := index.ready(ctx, reader, start); !usable || err != nil {
+		t.Fatal(usable, err)
+	}
+
+	// A refresh that fails leaves the index usable, but each scan says positions may be missing
+	// until a refresh succeeds.
+	reader.failAccounts = jupiterVaultPDA("vault_state", 1)
+	later := start.Add(2 * jupiterVaultRefresh)
+	index.ready(ctx, reader, later)
+	waitJupiterVaultRefresh(index)
+	if usable, err := index.ready(ctx, reader, later); !usable || err == nil || !strings.Contains(err.Error(), "refresh failed") {
+		t.Fatal(usable, err)
+	}
+	waitJupiterVaultRefresh(index)
+	reader.failAccounts = ""
+	index.ready(ctx, reader, later)
+	waitJupiterVaultRefresh(index)
+	if usable, err := index.ready(ctx, reader, later); !usable || err != nil {
+		t.Fatal(usable, err)
+	}
+
+	// An index older than the bound is reported too, while its refresh runs.
+	if usable, err := index.ready(ctx, reader, later.Add(jupiterVaultMaxAge+time.Second)); !usable || err == nil || !strings.Contains(err.Error(), "not refreshed") {
+		t.Fatal(usable, err)
+	}
+	waitJupiterVaultRefresh(index)
 }
