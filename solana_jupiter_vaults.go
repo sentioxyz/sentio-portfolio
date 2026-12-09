@@ -33,6 +33,9 @@ const (
 	// jupiterVaultRefresh is how old the vault states may get before a scan re-reads them in the
 	// background (new position ids, exchange prices).
 	jupiterVaultRefresh = time.Minute
+	// jupiterVaultMaxAge is how old the index may be before a scan reports that positions opened
+	// since may be missing.
+	jupiterVaultMaxAge = 5 * time.Minute
 	// jupiterVaultBuildTimeout bounds one index build, which outlives the scan that started it.
 	jupiterVaultBuildTimeout = 3 * time.Minute
 
@@ -107,7 +110,9 @@ func newSolanaJupiterVaultIndex() *solanaJupiterVaultIndex {
 
 // ready starts a refresh when the index is stale and none is running. Once built, a scan reads
 // the index it has while the refresh runs; before that it waits for the build until ctx ends.
-func (x *solanaJupiterVaultIndex) ready(ctx context.Context, reader SolanaReader, now time.Time) error {
+// usable says whether the index can be read at all; with usable, err says it may miss positions
+// opened since its last refresh (that refresh failed, or it is older than jupiterVaultMaxAge).
+func (x *solanaJupiterVaultIndex) ready(ctx context.Context, reader SolanaReader, now time.Time) (usable bool, err error) {
 	x.mu.Lock()
 	if x.running == nil && (!x.built || now.Sub(x.readAt) >= jupiterVaultRefresh) {
 		done := make(chan struct{})
@@ -122,22 +127,28 @@ func (x *solanaJupiterVaultIndex) ready(ctx context.Context, reader SolanaReader
 			close(done)
 		}()
 	}
-	built, running := x.built, x.running
+	built, running, readAt, lastErr := x.built, x.running, x.readAt, x.err
 	x.mu.Unlock()
 	if built {
-		return nil
+		switch {
+		case lastErr != nil:
+			return true, fmt.Errorf("borrow vault positions opened since %s may be missing: the vault index refresh failed: %w", readAt.UTC().Format(time.RFC3339), lastErr)
+		case now.Sub(readAt) > jupiterVaultMaxAge:
+			return true, fmt.Errorf("borrow vault positions opened since %s may be missing: the vault index is not refreshed", readAt.UTC().Format(time.RFC3339))
+		}
+		return true, nil
 	}
 	select {
 	case <-running:
 	case <-ctx.Done():
-		return errors.New("borrow vault positions not read yet: the vault index is still being built")
+		return false, errors.New("borrow vault positions not read yet: the vault index is still being built")
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if !x.built {
-		return fmt.Errorf("borrow vault positions not read yet: %w", x.err)
+		return false, fmt.Errorf("borrow vault positions not read yet: %w", x.err)
 	}
-	return nil
+	return true, nil
 }
 
 // refresh re-reads every vault (ids from 1 to the first absent one) and indexes the position
@@ -387,8 +398,11 @@ func (r *solanaJupiterVaultReader) read(holdings map[string]*big.Int) solanaPosi
 	if !one || r.index == nil {
 		return position
 	}
-	if err := r.index.ready(r.ctx, r.reader, r.now); err != nil {
+	usable, err := r.index.ready(r.ctx, r.reader, r.now)
+	if err != nil {
 		position.fail(err)
+	}
+	if !usable {
 		return position
 	}
 	ids, vaults := r.index.held(holdings)
